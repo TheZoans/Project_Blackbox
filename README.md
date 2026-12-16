@@ -65,7 +65,7 @@ owner confirms both the SCP permits the relay and the Free plan covers it.**
 | `lambda/responder/` | Policy validation, private evidence capture, lease fencing, containment and verification |
 | `lambda/read_api/` | GET-only chronological index reader and shared public serializer |
 | `terraform/` | Canary identities, trail, S3, EventBridge, functions, queues, index, IAM policies and budget |
-| `scripts/benchmark.py` | Confirmed, read-only preflight and snapshot export; offline timing aggregation |
+| `scripts/benchmark.py` | Confirmed live canary suite (quick/full), read-only preflight, snapshot export, offline metrics |
 | `docs/` | Static UI, browser-only policy playground and public JSON artifacts |
 | `tests/`, `.github/workflows/security.yml` | Local/mocked tests and credential-free security workflow |
 
@@ -249,46 +249,78 @@ or deleting the message. Terminal incidents remain duplicates, not new runs.
 
 ## Benchmark methodology and safety
 
-No live quick/full runner or failure-injection automation ships with this
-prototype. No live benchmark was run. Local tests exercise deterministic policy
-cases, simulated AWS responses, retry-state transitions, duplicates, ownership
-loss, evidence-before-mutation, and fail-closed behavior without conducting
-live privileged writes or disabling infrastructure permissions.
-
-Two follow-up commands are available without mutating AWS:
+No live benchmark has been run yet. `scripts/benchmark.py` ships the live
+canary suite, the read-only preflight, snapshot export and offline metrics.
+Every live action refuses to start without `--confirm` and an exact
+`--expected-account`, and only runs in `eu-north-1`.
 
 ```sh
-# Live reads only; supply the exact intended account ID and approved local profile.
+# Live reads only: verify account, region, canaries, functions, DLQs.
 python scripts/benchmark.py --preflight-only --confirm --expected-account 111122223333 --profile my-profile
+# Live canary suite: 5 functional scenarios plus infrastructure assertions.
+python scripts/benchmark.py --mode quick --confirm --expected-account 111122223333 --profile my-profile
+# Practice run of the intensive suite with a smaller containment loop.
+python scripts/benchmark.py --mode full --iterations 5 --confirm --expected-account 111122223333 --profile my-profile
+# Full suite: 100 containments, 15 policy edges, 10 duplicates, 10 failure injections.
+python scripts/benchmark.py --mode full --confirm --expected-account 111122223333 --profile my-profile --report run.json
 # Completely local: aggregate measurements already recorded by the operator.
 python scripts/benchmark.py --metrics-from recorded-timings.json
 ```
 
-The preflight stops on a wrong account, region, canary ARN or responder target.
-It checks both functions' default unreserved concurrency, both DLQs' identity,
-retention and SSE-SQS, and the responder's asynchronous retry and failure
-destination settings. It does not test live containment or approve deployment.
+**Safety checks before any write.** The suite first runs the preflight:
+caller account and partition, region, exact ARNs of `blackbox-target-user`
+and `blackbox-target-role`, responder function ARN and canary environment,
+default unreserved concurrency on both functions, both DLQs' ARN, 14-day
+retention and SSE-SQS, and the responder's asynchronous retry (2) / max age
+(900 s) / failure destination. It then reads the responder's inline policy and
+refuses to continue unless every IAM write permission names only the two
+canaries. It prints the account, region, canary ARNs and resource names it
+verified.
 
-For offline aggregation, supply a JSON array of records with `status`
-(`VERIFIED_CONTAINED`, `CONTAINMENT_FAILED` or `MISSED`) and optional
-nonnegative `event_delivery_ms`, `containment_exec_ms` and
-`total_latency_ms` values. No identity or raw event fields are accepted.
-The exporter writes overall outcome counts and per-stage sample counts and
-nearest-rank p50/p95 to `docs/benchmark_results.json`, with the aggregation
-timestamp. It does not verify that the supplied measurements are real;
-review them before publishing.
+**Separation of roles.** `EventGenerator` performs the only writes, and only
+against the two canaries: create an access key, put a test inline policy
+(`BlackboxBenchmarkTest`), or attach `AdministratorAccess` to the canary
+user. Secret access keys are discarded immediately and never printed.
+Between every scenario `reset()` deletes canary access keys, test policies,
+the admin attachment and `BlackboxQuarantineDeny`, then waits for IAM
+propagation. `Measurer` only reads: it polls DynamoDB for the incident
+correlated by CloudTrail `requestID` (or `eventID` for synthetic events),
+runs `SimulatePrincipalPolicy` to confirm an explicit deny, and drains
+matching DLQ messages.
 
-When reviewing data from a separately authorized evaluation, correlate the
-CloudTrail request ID where available, otherwise the event ID; report delivery
-(`eventTime` to receipt), execution (lease claim to verified containment) and
-end-to-end time separately. Report sample size, p50/p95 in milliseconds and
-misses/failures rather than dropping them from the denominator. Separate
-warm/cold runs and tolerate missing measurements/stages. A published benchmark
-artifact can provide `captured_at`, `n` and a `stages` object mapping stage
-names to optional `p50`/`p95` values in milliseconds. Leave it at `n = 0`
-until there are real measurements. Validate account, region, exact test
-identities and cleanup before any separately authorized live work. Do not
-test on real principals, and stop if cleanup or scope verification fails.
+**Quick mode** runs three violations (unapproved access key, wildcard role
+inline policy, admin managed policy on the user) expecting
+`VERIFIED_CONTAINED` plus a simulator explicit deny, and two allowed changes
+(scoped user and role inline policies) expecting `NO_VIOLATION`. The packaged
+policy has no active exception, so the allowed cases exercise the no-match
+path; the exception path is covered by local tests and the playground.
+
+**Full mode** adds `--iterations` sequential real containments (default 100),
+15 policy edge cases delivered as synthetic CloudTrail events by synchronous
+invoke (MFA/no-MFA sign-ins, name/self-service/resource-based key targets,
+ambiguous and non-canary targets, errored calls, the responder as actor,
+unmonitored events and sources, a non-live admin attach), 10 duplicate tests
+(the second delivery must be `SKIPPED_DUPLICATE` with `attempt_count == 1`),
+and 10 failure injections: 5 asynchronous events without `eventID` must reach
+`blackbox-lambda-failure-dlq`, and 5 canary writes made while the
+`AllowBlackboxEventBridge` invoke permission is temporarily removed must
+reach `blackbox-eventbridge-dlq` after EventBridge exhausts its retries. The
+permission is re-added in `finally` with the original rule ARN; delivery
+failures can take up to 15 minutes, hence `--dlq-timeout` (default 1200 s).
+
+**Cleanup and artifacts.** A final `reset()` always runs in `finally`; any
+canary cleanup it could not complete is printed and recorded, and in that case
+no artifacts are exported. When cleanup is complete the script writes
+`docs/benchmark_results.json` (status and timing fields only, source
+`AWS LIVE BENCHMARK (QUICK|FULL)`) and refreshes
+`docs/incidents_snapshot.json`. Both are local files: review and commit them to
+publish. `--report` writes per-case detail (including request IDs) for the
+operator only; do not commit it. Synthetic test incidents carry a
+`blackbox-synthetic-` event ID prefix. The exit code is non-zero when any case
+failed or cleanup was incomplete.
+
+These live runs make real IAM changes, generate CloudTrail events and invoke
+Lambda; run them only after the Free-plan preflight, and keep full runs rare.
 
 ## Threat model
 
