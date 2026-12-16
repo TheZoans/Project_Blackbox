@@ -65,7 +65,7 @@ owner confirms both the SCP permits the relay and the Free plan covers it.**
 | `lambda/responder/` | Policy validation, private evidence capture, lease fencing, containment and verification |
 | `lambda/read_api/` | GET-only chronological index reader and shared public serializer |
 | `terraform/` | Canary identities, trail, S3, EventBridge, functions, queues, index, IAM policies and budget |
-| `scripts/benchmark.py` | Confirmed, read-only operator snapshot export |
+| `scripts/benchmark.py` | Confirmed, read-only preflight and snapshot export; offline timing aggregation |
 | `docs/` | Static UI, browser-only policy playground and public JSON artifacts |
 | `tests/`, `.github/workflows/security.yml` | Local/mocked tests and credential-free security workflow |
 
@@ -254,6 +254,29 @@ prototype. No live benchmark was run. Local tests exercise deterministic policy
 cases, simulated AWS responses, retry-state transitions, duplicates, ownership
 loss, evidence-before-mutation, and fail-closed behavior without conducting
 live privileged writes or disabling infrastructure permissions.
+
+Two follow-up commands are available without mutating AWS:
+
+```sh
+# Live reads only; supply the exact intended account ID and approved local profile.
+python scripts/benchmark.py --preflight-only --confirm --expected-account 111122223333 --profile my-profile
+# Completely local: aggregate measurements already recorded by the operator.
+python scripts/benchmark.py --metrics-from recorded-timings.json
+```
+
+The preflight stops on a wrong account, region, canary ARN or responder target.
+It checks both functions' default unreserved concurrency, both DLQs' identity,
+retention and SSE-SQS, and the responder's asynchronous retry and failure
+destination settings. It does not test live containment or approve deployment.
+
+For offline aggregation, supply a JSON array of records with `status`
+(`VERIFIED_CONTAINED`, `CONTAINMENT_FAILED` or `MISSED`) and optional
+nonnegative `event_delivery_ms`, `containment_exec_ms` and
+`total_latency_ms` values. No identity or raw event fields are accepted.
+The exporter writes overall outcome counts and per-stage sample counts and
+nearest-rank p50/p95 to `docs/benchmark_results.json`, with the aggregation
+timestamp. It does not verify that the supplied measurements are real;
+review them before publishing.
 
 When reviewing data from a separately authorized evaluation, correlate the
 CloudTrail request ID where available, otherwise the event ID; report delivery
