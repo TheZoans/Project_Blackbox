@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="theme-color" content="#0b0d10">
+  <meta name="description" content="Project Blackbox: policy-driven AWS identity containment, forensic capture, and a safe browser-only playground.">
+  <title>Project Blackbox — Identity incident response</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="config.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body id="top">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="brand" href="#top"><span class="brand-icon" aria-hidden="true"></span><span>PROJECT <strong>BLACKBOX</strong><small>IDENTITY INCIDENT RESPONSE</small></span></a>
+      <nav aria-label="Main navigation"><a href="#playground">Playground</a><a href="#snapshot">Snapshot</a><a href="#benchmark">Benchmarks</a></nav>
+      <a class="source" href="https://github.com/TheZoans/Project_Blackbox">Source ↗</a>
+    </div>
+  </header>
+  <main id="main" class="shell">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="tag"><span class="dot"></span> FIELD NOTES / 01 <span class="tag-divider"></span> AWS IAM DEFENSE</p>
+        <h1 id="hero-title">Contain the breach.<br><em>Keep the evidence.</em></h1>
+        <p class="hero-summary">Blackbox detects risky AWS identity changes, preserves the original IAM state, and checks that quarantine actually denies access.</p>
+        <div class="hero-actions"><a class="primary" href="#playground">Try the playground <span aria-hidden="true">↗</span></a><a class="quiet" href="#snapshot">Browse the snapshot <span aria-hidden="true">↓</span></a></div>
+      </div>
+      <div class="hero-device" aria-hidden="true">
+        <span class="device-label">SYSTEM DIAGRAM<span> FIG. 01</span></span>
+        <svg class="device-svg" viewBox="0 0 440 290" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="wire" x1="95" y1="35" x2="340" y2="260" gradientUnits="userSpaceOnUse"><stop stop-color="#ffe19a"/><stop offset="1" stop-color="#6a4e26"/></linearGradient>
+            <linearGradient id="top-fill" x1="130" y1="20" x2="320" y2="180" gradientUnits="userSpaceOnUse"><stop stop-color="#302b1b"/><stop offset="1" stop-color="#15191c"/></linearGradient>
+          </defs>
+          <path d="M28 173 220 64l192 109-192 109Z M74 173 220 90l146 83-146 83Z" stroke="#38352c" stroke-dasharray="3 6"/>
+          <path d="m28 173 192-109m0 218V64m192 109L220 282" stroke="#282a28"/>
+          <path d="m105 145 115-65 115 65v57l-115 65-115-65Z" fill="#131617" stroke="url(#wire)"/>
+          <path d="m105 145 115 65 115-65m-115 65v57" stroke="url(#wire)"/>
+          <path d="m105 117 115-65 115 65v32l-115 65-115-65Z" fill="#101413" stroke="url(#wire)"/>
+          <path d="m105 117 115 65 115-65m-115 65v32" stroke="url(#wire)"/>
+          <path d="m105 88 115-65 115 65-115 65Z" fill="url(#top-fill)" stroke="url(#wire)" stroke-width="1.5"/>
+          <path d="m120 88 100-56 100 56-100 56Z" stroke="#655539"/>
+          <path d="m162 89 58-33 58 33-58 33Z" fill="#d8a43d" fill-opacity=".10" stroke="#e9ae4d"/>
+          <path d="m187 89 33-19 33 19-33 19Z" stroke="#f9cd71" stroke-width="2"/>
+          <path d="m206 87 11 5 17-13" stroke="#ffe19a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="m105 88 115 65 115-65v30l-115 65-115-65Z M220 153v30" stroke="url(#wire)"/>
+          <path d="m128 163 27 15m-27-7 18 10m155-15 10-6m-10 14 10-6" stroke="#f9cd71" stroke-linecap="round"/>
+          <circle cx="28" cy="173" r="3" fill="#f9cd71"/><circle cx="412" cy="173" r="3" fill="#f9cd71"/>
+        </svg>
+        <div class="device-caption"><span class="dot"></span> DETECT <span>→</span> CAPTURE <span>→</span> VERIFY</div>
+      </div>
+    </section>
+    <ol class="stages" aria-label="Response stages">
+      <li><span>01</span><div><strong>Detect risky writes</strong><p>CloudTrail records IAM activity.</p></div></li>
+      <li><span>02</span><div><strong>Preserve the evidence</strong><p>Capture and hash the IAM state.</p></div></li>
+      <li><span>03</span><div><strong>Quarantine &amp; verify</strong><p>Require explicit denies in IAM simulation.</p></div></li>
+    </ol>
+    <section class="section" id="playground" aria-labelledby="lab-title">
+      <div class="section-header">
+        <div><p class="kicker">01 / POLICY PLAYGROUND</p><h2>What would Blackbox do?</h2><p>Pick a scenario, inspect the mock event, and see the rule behind the decision.</p></div>
+        <p class="badge"><span class="dot"></span> BROWSER ONLY / SIMULATED</p>
+      </div>
+      <div class="lab">
+        <div class="panel presets"><h3><b>1</b> Pick a scenario</h3>
+          <button type="button" data-preset="key">Unapproved access key <small>Canary user creates a new key</small></button>
+          <button type="button" data-preset="no-mfa">Sign-in without MFA <small>Deny overrides an exception</small></button>
+          <button type="button" data-preset="exception">Approved test exception <small>Active exception covers a new key</small></button>
+          <button type="button" data-preset="mfa">Sign-in with MFA <small>No rule matches this event</small></button>
+        </div>
+        <form class="panel editor" id="simulator">
+          <h3><b>2</b> Inspect the mock event</h3>
+          <label for="event-json">CLOUDTRAIL DETAIL / JSON</label>
+          <textarea id="event-json" spellcheck="false" rows="8"></textarea>
+          <details><summary>Edit the mock policy</summary><label for="policy-json">POLICY / JSON</label><textarea id="policy-json" spellcheck="false" rows="12"></textarea></details>
+          <button class="primary" type="submit">Evaluate event <span aria-hidden="true">→</span></button>
+        </form>
+        <div class="panel verdict" aria-live="polite">
+          <h3><b>3</b> Understand the outcome</h3>
+          <p class="verdict-state" id="verdict-state">Ready to simulate</p>
+          <p id="verdict-detail">Choose an example to see which rule applies. The playground cannot change IAM or contact AWS.</p>
+        </div>
+      </div>
+    </section>
+    <section class="section" id="snapshot" aria-labelledby="snapshot-title">
+      <div class="section-header">
+        <div><p class="kicker">02 / OPERATIONAL RECORD</p><h2>Incident snapshot.</h2><p>Only the newest sanitized records from the committed export. Never a live AWS feed.</p></div>
+        <p class="badge"><span class="dot"></span> AWS SNAPSHOT</p>
+      </div>
+      <div class="panel evidence">
+        <p id="snapshot-time" class="subtle" role="status">Reading committed snapshot…</p>
+        <div id="incidents"></div>
+      </div>
+    </section>
+    <section class="section" id="benchmark" aria-labelledby="benchmark-title">
+      <div class="section-header">
+        <div><p class="kicker">03 / MEASURED PERFORMANCE</p><h2>Containment timing.</h2><p>Results appear here only after a measured run is published.</p></div>
+        <p id="benchmark-status" class="badge" role="status">CHECKING ARTIFACT</p>
+      </div>
+      <div class="panel evidence">
+        <p id="benchmark-note" class="subtle">Reading committed measurements…</p>
+        <div id="metrics" class="metrics"></div>
+      </div>
+    </section>
+  </main>
+  <footer class="shell"><span>PROJECT <strong>BLACKBOX</strong> / STATIC PORTFOLIO</span><a href="#top">Back to top ↑</a></footer>
+</body>
+</html>

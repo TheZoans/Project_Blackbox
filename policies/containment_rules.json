@@ -1,0 +1,35 @@
+{
+  "policy_version": "1.0.0",
+  "precedence": "deny-overrides-allow",
+  "deny_rules": [
+    {
+      "id": "DENY-UNAPPROVED-ACCESS-KEY",
+      "kind": "access_key",
+      "events": ["CreateAccessKey"],
+      "description": "New keys on monitored users require an active exception."
+    },
+    {
+      "id": "DENY-NO-MFA-CONSOLE-LOGIN",
+      "kind": "no_mfa",
+      "events": ["ConsoleLogin"],
+      "description": "Reject monitored console logins reported without MFA."
+    },
+    {
+      "id": "DENY-PRIVILEGE-ESCALATION-WRITE",
+      "kind": "privileged_policy",
+      "events": ["PutUserPolicy", "PutRolePolicy", "AttachUserPolicy", "AttachRolePolicy"],
+      "description": "Reject especially broad permissions and privileged managed policy attachments."
+    }
+  ],
+  "exceptions": [
+    {
+      "id": "SAMPLE-TEST-ONLY",
+      "principal_arn": "arn:aws:iam::000000000000:user/blackbox-target-sample",
+      "allowed_events": ["CreateAccessKey"],
+      "justification": "Synthetic fixture only; this does not approve any AWS access.",
+      "owner": "Sample owner",
+      "approved_by": "Not an approval",
+      "expires_at": "2020-01-01T00:00:00Z"
+    }
+  ]
+}

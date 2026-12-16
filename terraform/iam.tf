@@ -1,0 +1,105 @@
+resource "aws_iam_user" "target" {
+  #checkov:skip=CKV_AWS_273:IAM Identity Center is outside the allowed service list; this required IAM canary has no baseline credential or permissions.
+  name = "blackbox-target-user"
+}
+
+resource "aws_iam_role" "target" {
+  name = "blackbox-target-role"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { AWS = "arn:${local.partition}:iam::${local.account}:root" }
+      Action    = "sts:AssumeRole"
+      Condition = { ArnEquals = { "aws:PrincipalArn" = aws_iam_user.target.arn } }
+    }]
+  })
+}
+
+locals {
+  lambda_trust = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "lambda.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role" "responder" {
+  name               = "${local.responder}-execution"
+  assume_role_policy = local.lambda_trust
+}
+
+resource "aws_iam_role" "read_api" {
+  name               = "${local.read_api}-execution"
+  assume_role_policy = local.lambda_trust
+}
+
+resource "aws_iam_role_policy" "responder" {
+  name = "blackbox-containment"
+  role = aws_iam_role.responder.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "iam:GetUser", "iam:ListAttachedUserPolicies", "iam:ListUserPolicies", "iam:GetUserPolicy",
+          "iam:ListAccessKeys", "iam:ListMFADevices", "iam:UpdateAccessKey",
+          "iam:PutUserPolicy", "iam:SimulatePrincipalPolicy"
+        ]
+        Resource = aws_iam_user.target.arn
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "iam:GetRole", "iam:ListAttachedRolePolicies", "iam:ListRolePolicies", "iam:GetRolePolicy",
+          "iam:PutRolePolicy", "iam:SimulatePrincipalPolicy"
+        ]
+        Resource = aws_iam_role.target.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:GetItem"]
+        Resource = aws_dynamodb_table.incidents.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["s3:PutObject", "s3:GetObject"]
+        Resource = "${aws_s3_bucket.records.arn}/forensics/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["sqs:SendMessage"]
+        Resource = aws_sqs_queue.lambda.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = "${aws_cloudwatch_log_group.responder.arn}:log-stream:*"
+      }
+    ]
+  })
+}
+
+resource "aws_iam_role_policy" "read_api" {
+  name = "blackbox-index-read"
+  role = aws_iam_role.read_api.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "dynamodb:Query"
+        Resource = "${aws_dynamodb_table.incidents.arn}/index/${local.index}"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = "${aws_cloudwatch_log_group.read_api.arn}:log-stream:*"
+      }
+    ]
+  })
+}
