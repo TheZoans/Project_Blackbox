@@ -15,6 +15,7 @@ ACCOUNT = "123456789012"
 REGION = "eu-north-1"
 LAMBDA_BOUNDARY = json.loads((ROOT / "policies/boundaries/blackbox-lambda-execution-boundary.json").read_text())
 CANARY_BOUNDARY = json.loads((ROOT / "policies/boundaries/blackbox-canary-boundary.json").read_text())
+USER_BOUNDARY = json.loads((ROOT / "policies/boundaries/blackbox-canary-user-boundary.json").read_text())
 DEPLOYER = json.loads((ROOT / "policies/deployer/blackbox-deployer-permissions.json").read_text())
 OPTIONAL = json.loads((ROOT / "policies/deployer/blackbox-deployer-optional.json").read_text())
 TRUST = json.loads((ROOT / "policies/deployer/blackbox-deployer-trust.json").read_text())
@@ -24,6 +25,9 @@ arn = "arn:aws:iam::{}:{}".format
 USER, ROLE = arn(ACCOUNT, "user/blackbox-target-user"), arn(ACCOUNT, "role/blackbox-target-role")
 RESPONDER_ROLE, READ_ROLE = arn(ACCOUNT, "role/blackbox-responder-execution"), arn(ACCOUNT, "role/blackbox-read-api-execution")
 LAMBDA_B, CANARY_B = arn(ACCOUNT, "policy/blackbox-lambda-execution-boundary"), arn(ACCOUNT, "policy/blackbox-canary-boundary")
+USER_B = arn(ACCOUNT, "policy/blackbox-canary-user-boundary")
+ADMIN = "arn:aws:iam::aws:policy/AdministratorAccess"
+ADMIN_DOCUMENT = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"}]}
 FUNCTION = f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:blackbox-"
 TABLE = f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/blackbox-incidents"
 BUCKET = f"blackbox-records-{ACCOUNT}-{REGION}"
@@ -70,6 +74,14 @@ def decide(policy, action, resource, context=None, account=ACCOUNT):
     return decision
 
 
+def effective(identity_documents, boundary, action, resource="*"):
+    """Identity policies intersected with a permissions boundary; any explicit deny wins."""
+    decisions = [decide(doc, action, resource) for doc in identity_documents]
+    if "explicitDeny" in decisions or decide(boundary, action, resource) == "explicitDeny":
+        return "explicitDeny"
+    return "allowed" if "allowed" in decisions and decide(boundary, action, resource) == "allowed" else "implicitDeny"
+
+
 def allowed(policy, action, resource, context=None):
     return decide(policy, action, resource, context) == "allowed"
 
@@ -98,7 +110,7 @@ def _record(client, calls):
 
 @pytest.fixture
 def recorded(monkeypatch):
-    with mock_aws():
+    with mock_aws(config={"iam": {"load_aws_managed_policies": True}}):
         table = boto3.resource("dynamodb", region_name=REGION).create_table(
             TableName="blackbox-incidents", BillingMode="PAY_PER_REQUEST",
             KeySchema=[{"AttributeName": "incident_id", "KeyType": "HASH"}],
@@ -187,11 +199,13 @@ def test_canary_boundary_keeps_benchmark_semantics():
 
 
 def test_terraform_attaches_the_reviewed_boundaries():
+    user = IAM_TF.split('resource "aws_iam_user" "target"', 1)[1].split("\nresource ", 1)[0]
+    assert "permissions_boundary = data.aws_iam_policy.canary_user_boundary.arn" in user
     for role, data in [("responder", "lambda_boundary"), ("read_api", "lambda_boundary"), ("target", "canary_boundary"),
                        ("iam_event_relay", "lambda_boundary")]:
         block = IAM_TF.split(f'resource "aws_iam_role" "{role}"', 1)[1].split("\nresource ", 1)[0]
         assert f"permissions_boundary = data.aws_iam_policy.{data}.arn" in block
-    assert IAM_TF.count("precondition") == 3
+    assert IAM_TF.count("precondition") == 4
 
 
 def test_deployer_requires_and_protects_boundaries():
@@ -203,7 +217,7 @@ def test_deployer_requires_and_protects_boundaries():
         assert decide(DEPLOYER, "iam:DeleteRolePermissionsBoundary", role) == "explicitDeny"
         assert decide(DEPLOYER, "iam:UpdateAssumeRolePolicy", role, {"iam:PermissionsBoundary": good}) == "explicitDeny"
         assert decide(DEPLOYER, "sts:AssumeRole", role) == "explicitDeny"
-    for policy in (LAMBDA_B, CANARY_B):
+    for policy in (LAMBDA_B, CANARY_B, USER_B):
         assert allowed(DEPLOYER, "iam:GetPolicy", policy)
         for action in ("iam:CreatePolicy", "iam:CreatePolicyVersion", "iam:SetDefaultPolicyVersion", "iam:DeletePolicy"):
             assert decide(DEPLOYER, action, policy) == "explicitDeny"
@@ -232,7 +246,7 @@ def test_budget_lifecycle_uses_modify_budget():
 BENCHMARK_CALLS = [
     ("iam:GetUser", USER), ("iam:GetRole", ROLE), ("iam:GetRole", RESPONDER_ROLE), ("iam:GetRolePolicy", RESPONDER_ROLE),
     ("iam:ListAccessKeys", USER), ("iam:CreateAccessKey", USER), ("iam:DeleteAccessKey", USER),
-    ("iam:PutUserPolicy", USER), ("iam:DeleteUserPolicy", USER), ("iam:SimulatePrincipalPolicy", USER),
+    ("iam:SimulatePrincipalPolicy", USER),
     ("iam:SimulatePrincipalPolicy", ROLE), ("lambda:GetFunctionConfiguration", FUNCTION + "responder"),
     ("lambda:GetFunctionConcurrency", FUNCTION + "read-api"), ("lambda:GetFunctionEventInvokeConfig", FUNCTION + "responder"),
     ("lambda:InvokeFunction", FUNCTION + "responder"), ("lambda:RemovePermission", FUNCTION + "responder"),
@@ -254,9 +268,13 @@ def test_benchmark_boundary_conditioned_and_admin_calls():
     canary = {"iam:PermissionsBoundary": CANARY_B}
     assert allowed(DEPLOYER, "iam:PutRolePolicy", ROLE, canary)
     assert allowed(DEPLOYER, "iam:DeleteRolePolicy", ROLE, canary)
-    admin = {"iam:PolicyARN": "arn:aws:iam::aws:policy/AdministratorAccess"}
+    user = {"iam:PermissionsBoundary": USER_B}
+    assert allowed(DEPLOYER, "iam:PutUserPolicy", USER, user)
+    assert allowed(DEPLOYER, "iam:DeleteUserPolicy", USER, user)
+    admin = {"iam:PolicyARN": ADMIN, **user}
     assert allowed(DEPLOYER, "iam:AttachUserPolicy", USER, admin)
     assert allowed(DEPLOYER, "iam:DetachUserPolicy", USER, admin)
+    assert not allowed(DEPLOYER, "iam:AttachUserPolicy", USER, {"iam:PolicyARN": ADMIN})
     assert not allowed(DEPLOYER, "iam:AttachUserPolicy", arn(ACCOUNT, "user/other"), admin)
     assert decide(DEPLOYER, "iam:UpdateAccessKey", USER) == "explicitDeny"
 
@@ -289,6 +307,52 @@ def test_trust_policy_matches_both_identity_center_arn_forms(principal, ok):
 
 
 def test_policy_sizes_fit_iam_limits():
-    compact = lambda doc: len(json.dumps(doc, separators=(",", ":")))
+    compact = lambda doc: len(json.dumps(doc, separators=(",", ":")).replace("ACCOUNT_ID", ACCOUNT))
     assert compact(DEPLOYER) <= 10240 and compact(OPTIONAL) <= 10240 and compact(TRUST) <= 2048
-    assert compact(LAMBDA_BOUNDARY) <= 6144 and compact(CANARY_BOUNDARY) <= 6144
+    assert all(compact(doc) <= 6144 for doc in (LAMBDA_BOUNDARY, CANARY_BOUNDARY, USER_BOUNDARY))
+
+
+def test_deployer_requires_and_protects_canary_user_boundary():
+    for action in ("iam:CreateUser", "iam:PutUserPermissionsBoundary"):
+        assert allowed(DEPLOYER, action, USER, {"iam:PermissionsBoundary": USER_B})
+        for wrong in ({"iam:PermissionsBoundary": CANARY_B}, {"iam:PermissionsBoundary": LAMBDA_B}, {}):
+            assert decide(DEPLOYER, action, USER, wrong) == "explicitDeny"
+        assert not allowed(DEPLOYER, action, arn(ACCOUNT, "user/other"), {"iam:PermissionsBoundary": USER_B})
+    assert decide(DEPLOYER, "iam:DeleteUserPermissionsBoundary", USER, {"iam:PermissionsBoundary": USER_B}) == "explicitDeny"
+    assert decide(DEPLOYER, "iam:PutUserPolicy", USER, {}) == "implicitDeny"
+
+
+@pytest.mark.parametrize("action", ["s3:GetObject", "secretsmanager:GetSecretValue", "iam:CreateUser", "ec2:RunInstances",
+                                    "iam:CreateAccessKey", "iam:AttachUserPolicy", "sts:AssumeRole", "organizations:LeaveOrganization"])
+def test_administrator_access_grants_canary_user_nothing(action):
+    assert decide(ADMIN_DOCUMENT, action, "*") == "allowed"
+    assert effective([ADMIN_DOCUMENT], USER_BOUNDARY, action) == "implicitDeny"
+    assert effective([ADMIN_DOCUMENT], USER_BOUNDARY, "sts:GetCallerIdentity") == "allowed"
+
+
+def test_admin_attach_is_still_detected_and_contained_under_boundary(recorded):
+    world, calls, simulator = recorded
+    table, iam, *_ = world
+    iam.attach_user_policy(UserName="blackbox-target-user", PolicyArn=ADMIN)
+
+    def simulate(PolicySourceArn, ActionNames, ResourceArns=("*",), **_):
+        name = PolicySourceArn.rsplit("/", 1)[-1]
+        documents = [ADMIN_DOCUMENT] + [iam.get_user_policy(UserName=name, PolicyName=p)["PolicyDocument"]
+                                        for p in iam.list_user_policies(UserName=name)["PolicyNames"]]
+        return {"EvaluationResults": [{"EvalActionName": a, "EvalResourceName": ResourceArns[0],
+                                       "EvalDecision": effective(documents, USER_BOUNDARY, a, ResourceArns[0])}
+                                      for a in ActionNames]}
+
+    before = simulate(USER, ["s3:GetObject", "iam:CreateUser"])["EvaluationResults"]
+    assert {r["EvalDecision"] for r in before} == {"implicitDeny"}
+    simulator.side_effect = simulate
+    calls.clear()
+    payload = tr.event("event-admin")
+    payload["detail"].update(eventName="AttachUserPolicy",
+                             requestParameters={"userName": "blackbox-target-user", "policyArn": ADMIN})
+    assert tr.run(world, payload)["status"] == "VERIFIED_CONTAINED"
+    assert iam.list_user_policies(UserName="blackbox-target-user")["PolicyNames"] == ["BlackboxQuarantineDeny"]
+    item = table.get_item(Key={"incident_id": "event-admin"})["Item"]
+    assert item["status"] == "VERIFIED_CONTAINED" and item["evidence_sha256"]
+    assert simulator.call_count == 4
+    assert all(allowed(LAMBDA_BOUNDARY, *c) for c in calls)

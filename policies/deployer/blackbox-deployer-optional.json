@@ -22,14 +22,10 @@
       "Sid": "OptionalRelayRoleReadAndTag",
       "Effect": "Allow",
       "Action": [
-        "iam:GetRole",
+        "iam:GetRole*",
         "iam:TagRole",
         "iam:UntagRole",
-        "iam:ListRoleTags",
-        "iam:GetRolePolicy",
-        "iam:ListRolePolicies",
-        "iam:ListAttachedRolePolicies",
-        "iam:ListInstanceProfilesForRole"
+        "iam:List*"
       ],
       "Resource": "arn:aws:iam::ACCOUNT_ID:role/blackbox-iam-event-relay"
     },

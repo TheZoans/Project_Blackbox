@@ -42,14 +42,11 @@
       "Sid": "BlackboxRolesReadAndTag",
       "Effect": "Allow",
       "Action": [
-        "iam:GetRole",
+        "iam:GetRole*",
         "iam:TagRole",
         "iam:UntagRole",
-        "iam:ListRoleTags",
-        "iam:GetRolePolicy",
-        "iam:ListRolePolicies",
-        "iam:ListAttachedRolePolicies",
-        "iam:ListInstanceProfilesForRole"
+        "iam:List*",
+        "iam:SimulatePrincipalPolicy"
       ],
       "Resource": [
         "arn:aws:iam::ACCOUNT_ID:role/blackbox-responder-execution",
@@ -66,32 +63,38 @@
       ],
       "Resource": [
         "arn:aws:iam::ACCOUNT_ID:policy/blackbox-lambda-execution-boundary",
-        "arn:aws:iam::ACCOUNT_ID:policy/blackbox-canary-boundary"
+        "arn:aws:iam::ACCOUNT_ID:policy/blackbox-canary-boundary",
+        "arn:aws:iam::ACCOUNT_ID:policy/blackbox-canary-user-boundary"
       ]
+    },
+    {
+      "Sid": "CanaryUserOnlyWithCanaryUserBoundary",
+      "Effect": "Allow",
+      "Action": [
+        "iam:CreateUser",
+        "iam:PutUserPermissionsBoundary",
+        "iam:DeleteUserPolicy"
+      ],
+      "Resource": "arn:aws:iam::ACCOUNT_ID:user/blackbox-target-user",
+      "Condition": {
+        "StringEquals": {
+          "iam:PermissionsBoundary": "arn:aws:iam::ACCOUNT_ID:policy/blackbox-canary-user-boundary"
+        }
+      }
     },
     {
       "Sid": "IamCanaryUser",
       "Effect": "Allow",
       "Action": [
-        "iam:CreateUser",
-        "iam:GetUser",
+        "iam:GetUser*",
         "iam:DeleteUser",
         "iam:TagUser",
         "iam:UntagUser",
-        "iam:ListUserTags",
-        "iam:ListUserPolicies",
-        "iam:GetUserPolicy",
-        "iam:DeleteUserPolicy",
-        "iam:ListAttachedUserPolicies",
-        "iam:DetachUserPolicy",
-        "iam:ListAccessKeys",
+        "iam:List*",
         "iam:DeleteAccessKey",
-        "iam:ListGroupsForUser",
-        "iam:ListMFADevices",
-        "iam:ListSSHPublicKeys",
-        "iam:ListSigningCertificates",
-        "iam:ListServiceSpecificCredentials",
-        "iam:GetLoginProfile"
+        "iam:GetLoginProfile",
+        "iam:CreateAccessKey",
+        "iam:SimulatePrincipalPolicy"
       ],
       "Resource": "arn:aws:iam::ACCOUNT_ID:user/blackbox-target-user"
     },
@@ -115,25 +118,17 @@
       "Action": [
         "lambda:CreateFunction",
         "lambda:DeleteFunction",
-        "lambda:GetFunction",
-        "lambda:GetFunctionConfiguration",
+        "lambda:Get*",
         "lambda:UpdateFunctionCode",
         "lambda:UpdateFunctionConfiguration",
-        "lambda:ListVersionsByFunction",
-        "lambda:GetFunctionCodeSigningConfig",
-        "lambda:GetFunctionRecursionConfig",
-        "lambda:GetRuntimeManagementConfig",
-        "lambda:GetFunctionConcurrency",
+        "lambda:List*",
         "lambda:DeleteFunctionConcurrency",
         "lambda:PutFunctionEventInvokeConfig",
         "lambda:UpdateFunctionEventInvokeConfig",
-        "lambda:GetFunctionEventInvokeConfig",
         "lambda:DeleteFunctionEventInvokeConfig",
         "lambda:RemovePermission",
-        "lambda:GetPolicy",
         "lambda:TagResource",
-        "lambda:UntagResource",
-        "lambda:ListTags"
+        "lambda:UntagResource"
       ],
       "Resource": [
         "arn:aws:lambda:eu-north-1:ACCOUNT_ID:function:blackbox-responder",
@@ -175,7 +170,7 @@
       "Resource": "arn:aws:logs:eu-north-1:ACCOUNT_ID:log-group:*"
     },
     {
-      "Sid": "DynamoDB",
+      "Sid": "DynamoDBLifecycleAndReads",
       "Effect": "Allow",
       "Action": [
         "dynamodb:CreateTable",
@@ -188,7 +183,9 @@
         "dynamodb:UpdateTimeToLive",
         "dynamodb:TagResource",
         "dynamodb:UntagResource",
-        "dynamodb:ListTagsOfResource"
+        "dynamodb:ListTagsOfResource",
+        "dynamodb:GetItem",
+        "dynamodb:Scan"
       ],
       "Resource": [
         "arn:aws:dynamodb:eu-north-1:ACCOUNT_ID:table/blackbox-incidents",
@@ -196,7 +193,7 @@
       ]
     },
     {
-      "Sid": "Sqs",
+      "Sid": "SqsLifecycleAndDlqDrain",
       "Effect": "Allow",
       "Action": [
         "sqs:CreateQueue",
@@ -206,7 +203,9 @@
         "sqs:SetQueueAttributes",
         "sqs:TagQueue",
         "sqs:UntagQueue",
-        "sqs:ListQueueTags"
+        "sqs:ListQueueTags",
+        "sqs:ReceiveMessage",
+        "sqs:DeleteMessage"
       ],
       "Resource": [
         "arn:aws:sqs:eu-north-1:ACCOUNT_ID:blackbox-eventbridge-dlq",
@@ -321,20 +320,15 @@
       "Resource": "arn:aws:budgets::ACCOUNT_ID:budget/blackbox-monthly-cost-watch"
     },
     {
-      "Sid": "BenchmarkCanaryUserWrites",
+      "Sid": "BenchmarkCanaryUserPolicyWithBoundary",
       "Effect": "Allow",
-      "Action": [
-        "iam:CreateAccessKey",
-        "iam:PutUserPolicy",
-        "iam:SimulatePrincipalPolicy"
-      ],
-      "Resource": "arn:aws:iam::ACCOUNT_ID:user/blackbox-target-user"
-    },
-    {
-      "Sid": "BenchmarkCanaryRoleSimulate",
-      "Effect": "Allow",
-      "Action": "iam:SimulatePrincipalPolicy",
-      "Resource": "arn:aws:iam::ACCOUNT_ID:role/blackbox-target-role"
+      "Action": "iam:PutUserPolicy",
+      "Resource": "arn:aws:iam::ACCOUNT_ID:user/blackbox-target-user",
+      "Condition": {
+        "StringEquals": {
+          "iam:PermissionsBoundary": "arn:aws:iam::ACCOUNT_ID:policy/blackbox-canary-user-boundary"
+        }
+      }
     },
     {
       "Sid": "BenchmarkAdminAttachCanaryUserOnly",
@@ -347,6 +341,9 @@
       "Condition": {
         "ArnEquals": {
           "iam:PolicyARN": "arn:aws:iam::aws:policy/AdministratorAccess"
+        },
+        "StringEquals": {
+          "iam:PermissionsBoundary": "arn:aws:iam::ACCOUNT_ID:policy/blackbox-canary-user-boundary"
         }
       }
     },
@@ -357,30 +354,12 @@
       "Resource": "arn:aws:lambda:eu-north-1:ACCOUNT_ID:function:blackbox-responder"
     },
     {
-      "Sid": "BenchmarkDlqDrain",
-      "Effect": "Allow",
-      "Action": [
-        "sqs:ReceiveMessage",
-        "sqs:DeleteMessage"
-      ],
-      "Resource": [
-        "arn:aws:sqs:eu-north-1:ACCOUNT_ID:blackbox-eventbridge-dlq",
-        "arn:aws:sqs:eu-north-1:ACCOUNT_ID:blackbox-lambda-failure-dlq"
-      ]
-    },
-    {
-      "Sid": "BenchmarkAndExportIncidentReads",
-      "Effect": "Allow",
-      "Action": [
-        "dynamodb:GetItem",
-        "dynamodb:Scan"
-      ],
-      "Resource": "arn:aws:dynamodb:eu-north-1:ACCOUNT_ID:table/blackbox-incidents"
-    },
-    {
       "Sid": "DenyBoundaryRemoval",
       "Effect": "Deny",
-      "Action": "iam:DeleteRolePermissionsBoundary",
+      "Action": [
+        "iam:DeleteRolePermissionsBoundary",
+        "iam:DeleteUserPermissionsBoundary"
+      ],
       "Resource": "*"
     },
     {
@@ -416,6 +395,20 @@
       }
     },
     {
+      "Sid": "DenyCanaryUserBoundaryReplacement",
+      "Effect": "Deny",
+      "Action": [
+        "iam:CreateUser",
+        "iam:PutUserPermissionsBoundary"
+      ],
+      "Resource": "arn:aws:iam::ACCOUNT_ID:user/blackbox-target-user",
+      "Condition": {
+        "StringNotEquals": {
+          "iam:PermissionsBoundary": "arn:aws:iam::ACCOUNT_ID:policy/blackbox-canary-user-boundary"
+        }
+      }
+    },
+    {
       "Sid": "DenyBoundaryPolicyEdits",
       "Effect": "Deny",
       "Action": [
@@ -429,7 +422,8 @@
       ],
       "Resource": [
         "arn:aws:iam::ACCOUNT_ID:policy/blackbox-lambda-execution-boundary",
-        "arn:aws:iam::ACCOUNT_ID:policy/blackbox-canary-boundary"
+        "arn:aws:iam::ACCOUNT_ID:policy/blackbox-canary-boundary",
+        "arn:aws:iam::ACCOUNT_ID:policy/blackbox-canary-user-boundary"
       ]
     },
     {

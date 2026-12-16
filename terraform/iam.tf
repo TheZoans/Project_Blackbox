@@ -1,6 +1,14 @@
 resource "aws_iam_user" "target" {
   #checkov:skip=CKV_AWS_273:IAM Identity Center is outside the allowed service list; this required IAM canary has no baseline credential or permissions.
-  name = "blackbox-target-user"
+  name                 = "blackbox-target-user"
+  permissions_boundary = data.aws_iam_policy.canary_user_boundary.arn
+
+  lifecycle {
+    precondition {
+      condition     = jsondecode(data.aws_iam_policy.canary_user_boundary.policy) == jsondecode(file("${path.module}/../policies/boundaries/blackbox-canary-user-boundary.json"))
+      error_message = "blackbox-canary-user-boundary in IAM does not match the reviewed policies/boundaries/blackbox-canary-user-boundary.json."
+    }
+  }
 }
 
 resource "aws_iam_role" "target" {
