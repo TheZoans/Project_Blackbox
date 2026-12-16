@@ -322,6 +322,21 @@ failed or cleanup was incomplete.
 These live runs make real IAM changes, generate CloudTrail events and invoke
 Lambda; run them only after the Free-plan preflight, and keep full runs rare.
 
+## Permissions boundaries and deployer role
+
+Before the first `terraform apply`, the account owner creates two customer-managed policies from the reviewed files, under exactly these names. The deployer never creates or edits them, so a deployer session cannot raise its own ceiling:
+
+| Policy name | Source | Attached by Terraform to |
+| --- | --- | --- |
+| `blackbox-lambda-execution-boundary` | `policies/boundaries/blackbox-lambda-execution-boundary.json` | `blackbox-responder-execution`, `blackbox-read-api-execution`, optional `blackbox-iam-event-relay` |
+| `blackbox-canary-boundary` | `policies/boundaries/blackbox-canary-boundary.json` | `blackbox-target-role` |
+
+The boundary files use `${aws:PrincipalAccount}` so they can be pasted unchanged. Terraform reads both policies and stops at plan time if either one differs from the reviewed file.
+
+The canary boundary caps what `blackbox-target-role` itself could do to `sts:GetCallerIdentity`. It does not change what the benchmark writes to the role, what the responder detects, or how the quarantine deny is simulated (an explicit deny in an identity policy still evaluates as `explicitDeny`).
+
+`policies/deployer/` holds the deployment role's trust policy, inline permissions policy and the opt-in policy for the Function URL and us-east-1 relay (replace `ACCOUNT_ID` and `PERMISSION_SET_NAME`). Every Blackbox role write requires the matching boundary. Boundary removal, boundary policy edits, trust-policy rewrites and assuming Blackbox roles are explicitly denied. A trust-policy change therefore needs `terraform apply -replace=<role>` run by the account owner. `tests/test_iam_boundaries.py` checks these rules offline.
+
 ## Threat model
 
 | ID | Threat | Control and residual risk |

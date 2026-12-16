@@ -4,7 +4,8 @@ resource "aws_iam_user" "target" {
 }
 
 resource "aws_iam_role" "target" {
-  name = "blackbox-target-role"
+  name                 = "blackbox-target-role"
+  permissions_boundary = data.aws_iam_policy.canary_boundary.arn
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -14,6 +15,13 @@ resource "aws_iam_role" "target" {
       Condition = { ArnEquals = { "aws:PrincipalArn" = aws_iam_user.target.arn } }
     }]
   })
+
+  lifecycle {
+    precondition {
+      condition     = jsondecode(data.aws_iam_policy.canary_boundary.policy) == jsondecode(file("${path.module}/../policies/boundaries/blackbox-canary-boundary.json"))
+      error_message = "blackbox-canary-boundary in IAM does not match the reviewed policies/boundaries/blackbox-canary-boundary.json."
+    }
+  }
 }
 
 locals {
@@ -28,13 +36,29 @@ locals {
 }
 
 resource "aws_iam_role" "responder" {
-  name               = "${local.responder}-execution"
-  assume_role_policy = local.lambda_trust
+  name                 = "${local.responder}-execution"
+  assume_role_policy   = local.lambda_trust
+  permissions_boundary = data.aws_iam_policy.lambda_boundary.arn
+
+  lifecycle {
+    precondition {
+      condition     = jsondecode(data.aws_iam_policy.lambda_boundary.policy) == jsondecode(file("${path.module}/../policies/boundaries/blackbox-lambda-execution-boundary.json"))
+      error_message = "blackbox-lambda-execution-boundary in IAM does not match the reviewed policies/boundaries/blackbox-lambda-execution-boundary.json."
+    }
+  }
 }
 
 resource "aws_iam_role" "read_api" {
-  name               = "${local.read_api}-execution"
-  assume_role_policy = local.lambda_trust
+  name                 = "${local.read_api}-execution"
+  assume_role_policy   = local.lambda_trust
+  permissions_boundary = data.aws_iam_policy.lambda_boundary.arn
+
+  lifecycle {
+    precondition {
+      condition     = jsondecode(data.aws_iam_policy.lambda_boundary.policy) == jsondecode(file("${path.module}/../policies/boundaries/blackbox-lambda-execution-boundary.json"))
+      error_message = "blackbox-lambda-execution-boundary in IAM does not match the reviewed policies/boundaries/blackbox-lambda-execution-boundary.json."
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "responder" {
@@ -107,6 +131,8 @@ resource "aws_iam_role_policy" "read_api" {
 resource "aws_iam_role" "iam_event_relay" {
   count = var.enable_iam_event_relay ? 1 : 0
   name  = "blackbox-iam-event-relay"
+
+  permissions_boundary = data.aws_iam_policy.lambda_boundary.arn
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{

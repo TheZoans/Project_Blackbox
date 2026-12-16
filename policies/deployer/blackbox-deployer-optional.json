@@ -1,0 +1,100 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "OptionalRelayRoleOnlyWithLambdaBoundary",
+      "Effect": "Allow",
+      "Action": [
+        "iam:CreateRole",
+        "iam:DeleteRole",
+        "iam:PutRolePolicy",
+        "iam:DeleteRolePolicy",
+        "iam:PutRolePermissionsBoundary"
+      ],
+      "Resource": "arn:aws:iam::ACCOUNT_ID:role/blackbox-iam-event-relay",
+      "Condition": {
+        "StringEquals": {
+          "iam:PermissionsBoundary": "arn:aws:iam::ACCOUNT_ID:policy/blackbox-lambda-execution-boundary"
+        }
+      }
+    },
+    {
+      "Sid": "OptionalRelayRoleReadAndTag",
+      "Effect": "Allow",
+      "Action": [
+        "iam:GetRole",
+        "iam:TagRole",
+        "iam:UntagRole",
+        "iam:ListRoleTags",
+        "iam:GetRolePolicy",
+        "iam:ListRolePolicies",
+        "iam:ListAttachedRolePolicies",
+        "iam:ListInstanceProfilesForRole"
+      ],
+      "Resource": "arn:aws:iam::ACCOUNT_ID:role/blackbox-iam-event-relay"
+    },
+    {
+      "Sid": "OptionalPassRelayRoleToEventBridgeOnly",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::ACCOUNT_ID:role/blackbox-iam-event-relay",
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "events.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "OptionalRelayRuleUsEast1",
+      "Effect": "Allow",
+      "Action": [
+        "events:PutRule",
+        "events:DescribeRule",
+        "events:DeleteRule",
+        "events:EnableRule",
+        "events:DisableRule",
+        "events:PutTargets",
+        "events:RemoveTargets",
+        "events:ListTargetsByRule",
+        "events:TagResource",
+        "events:UntagResource",
+        "events:ListTagsForResource"
+      ],
+      "Resource": "arn:aws:events:us-east-1:ACCOUNT_ID:rule/blackbox-iam-event-relay"
+    },
+    {
+      "Sid": "OptionalReadApiUrl",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:CreateAlias",
+        "lambda:GetAlias",
+        "lambda:UpdateAlias",
+        "lambda:DeleteAlias",
+        "lambda:PublishVersion",
+        "lambda:CreateFunctionUrlConfig",
+        "lambda:GetFunctionUrlConfig",
+        "lambda:UpdateFunctionUrlConfig",
+        "lambda:DeleteFunctionUrlConfig"
+      ],
+      "Resource": [
+        "arn:aws:lambda:eu-north-1:ACCOUNT_ID:function:blackbox-read-api",
+        "arn:aws:lambda:eu-north-1:ACCOUNT_ID:function:blackbox-read-api:*"
+      ]
+    },
+    {
+      "Sid": "OptionalPublicUrlGrantOnlyForNoneAuthUrl",
+      "Effect": "Allow",
+      "Action": "lambda:AddPermission",
+      "Resource": [
+        "arn:aws:lambda:eu-north-1:ACCOUNT_ID:function:blackbox-read-api",
+        "arn:aws:lambda:eu-north-1:ACCOUNT_ID:function:blackbox-read-api:*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "lambda:Principal": "*",
+          "lambda:FunctionUrlAuthType": "NONE"
+        }
+      }
+    }
+  ]
+}
