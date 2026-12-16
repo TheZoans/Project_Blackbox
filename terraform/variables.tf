@@ -17,6 +17,22 @@ variable "github_pages_origin" {
   description = "Optional Function URL CORS origin (not used by the dashboard)."
   type        = string
   default     = "https://thezoans.github.io"
+  validation {
+    condition     = can(regex("^https://[A-Za-z0-9.-]+(:[0-9]+)?$", var.github_pages_origin))
+    error_message = "Set exactly one HTTPS origin without a path or wildcard."
+  }
+}
+
+variable "enable_read_api_function_url" {
+  description = "Temporarily enable a public, unauthenticated GET-only URL on the sanitized read function."
+  type        = bool
+  default     = false
+}
+
+variable "enable_iam_event_relay" {
+  description = "Forward matched IAM events from us-east-1 to the Stockholm default bus after confirming SCP and cost eligibility."
+  type        = bool
+  default     = false
 }
 
 variable "responder_reserved_concurrency" {

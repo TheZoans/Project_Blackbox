@@ -19,6 +19,14 @@ provider "aws" {
   }
 }
 
+provider "aws" {
+  alias  = "iam_event_region"
+  region = "us-east-1"
+  default_tags {
+    tags = { Project = "blackbox", ManagedBy = "terraform" }
+  }
+}
+
 data "aws_caller_identity" "current" {}
 data "aws_partition" "current" {}
 

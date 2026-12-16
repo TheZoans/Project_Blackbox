@@ -19,7 +19,9 @@ actually complete.
 flowchart LR
     IAM[Canary IAM write or console sign-in] --> CT[CloudTrail]
     CT --> S3[Private S3: CloudTrail and forensics]
-    CT -. regional event .-> EB[Default EventBridge bus]
+    CT -. regional event .-> EB[Stockholm default EventBridge bus]
+    CT -. global IAM event .-> Relay[Optional Virginia IAM event relay]
+    Relay -. enabled and SCP-approved only .-> EB
     EB --> R[Responder Lambda]
     EB --> EDLQ[EventBridge delivery DLQ]
     R --> LDLQ[Lambda async failure DLQ]
@@ -27,7 +29,7 @@ flowchart LR
     R --> DDB[DynamoDB: leased state machine]
     R --> SIM[IAM posture, quarantine, policy simulation]
     DDB --> GSI[Public-field chronological index]
-    GSI --> API[GET-only read Lambda; no public URL]
+    GSI --> API[GET-only read Lambda; public test URL off by default]
     GSI --> CLI[Operator snapshot export]
     CLI --> Pages[GitHub Pages: committed JSON only]
 ```
@@ -44,12 +46,16 @@ fourteen-day retention.
 defaults to Stockholm (`eu-north-1`), the only approved region for this account.
 [CloudTrail records IAM global-service events in `us-east-1`](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-concepts.html#cloudtrail-concepts-global-service-events).
 A multi-region trail lets those events appear in the S3 archive, but that does
-not forward them to the Stockholm default EventBridge bus. Console-sign-in
-region depends on how the sign-in occurs. This stack does not add a relay or
-provision resources outside the approved region. **Do not deploy expecting
-automatic IAM containment until both approved regional routing and Free-plan
-eligibility have been resolved and confirmed.** Monitor trail evidence
-separately from EventBridge delivery in any subsequent evaluation.
+not forward them to the Stockholm default EventBridge bus. The optional
+`enable_iam_event_relay` flag (default `false`) provisions a `us-east-1`
+default-bus rule and forwards only the matched, successful canary IAM writes
+to this account's `eu-north-1` default bus. The role can publish only to
+that bus. The relay does not forward console sign-ins, whose origin region
+can vary, or route relay delivery failures to the Stockholm DLQ. Monitor the
+relay separately from downstream delivery in any authorized evaluation.
+**The Stockholm-only SCP may block the source rule and target. Keep the
+flag disabled and treat automatic IAM delivery as blocked unless the account
+owner confirms both the SCP permits the relay and the Free plan covers it.**
 
 ## Repository layout
 
@@ -142,10 +148,16 @@ neither exposes internal keys, actor, source IP, user agent, target, evidence
 objects, error details or credentials. The API role has `dynamodb:Query` on the
 index ARN only (plus its own logging permissions).
 
-No Lambda Function URL is configured. A public Function URL with
-`AuthType = "NONE"` would allow anyone holding the URL to invoke it: GET-only
-and CORS would not enforce authorization or control spend. The optional endpoint
-was left out rather than exposing an abuse/cost surface. Both functions default
+The optional Function URL is disabled by default. Only for explicitly authorized
+temporary testing, set `enable_read_api_function_url = true` and retrieve
+`read_api_function_url` from Terraform. It uses the dedicated `public-test`
+alias, `AuthType = "NONE"`, and GET-only CORS for `github_pages_origin`.
+The pinned AWS provider adds both `lambda:InvokeFunctionUrl` (conditioned on
+auth type `NONE`) and `lambda:InvokeFunction` (conditioned on invocation via
+Function URL). The handler still rejects non-GET requests. Anyone holding the
+URL can invoke it: CORS is not authorization and does not control spend.
+Do not put the endpoint in the static dashboard or commit it. Disable the
+flag after testing to remove the URL and its dedicated alias. Both functions default
 to unreserved concurrency (`-1`) so they can work under the account’s ten-slot
 quota. Unreserved concurrency is neither isolation nor a cost control; contention
 can throttle the responder or cause retries. In this account there may be no
@@ -190,8 +202,10 @@ not a promise of zero spend. Before ever applying it, the operator must:
    Include storage, write/read requests, ingress/egress, retry amplification
    and other workloads drawing from the same credits. Stop if eligibility or
    no-spend operation is unclear, or the account requires a plan upgrade.
-3. Validate regional event routing with the account owner and resolve the
-   Stockholm/IAM global-event mismatch before expecting a working deployment.
+3. Validate regional event routing with the account owner. Leave the Virginia
+   relay disabled unless the applicable SCP permits it and inter-region
+   forwarding is confirmed eligible for no-spend operation. Otherwise the
+   Stockholm/IAM global-event mismatch remains a deployment blocker.
    Check the intended account and exact canary/resource names and confirm no
    pre-existing resources will be replaced. Use the existing local CLI
    credential chain only; never write credentials to a repo, state parameters,
@@ -267,7 +281,7 @@ test on real principals, and stop if cleanup or scope verification fails.
 | T8 | Sensitive information leaks through publication | Index projection, explicit field whitelist, operator review, S3 isolation and generic public errors. |
 | T9 | Stored XSS or browser calls AWS | Static same-origin fetch, CSP, no external scripts, dynamic text rendering. |
 | T10 | Misdelivery or failed execution goes unnoticed | Separate DLQs and short retention; operator must inspect them, as there are no paid alarms. |
-| T11 | Unauthorized public API usage or spend | No Function URL, bounded index reads, Free-plan preflight and budget alerts; alerts cannot cap charges. |
+| T11 | Unauthorized public API usage or spend | Function URL disabled by default, scoped public test alias, bounded index reads and budget alerts; enabling the URL allows anonymous access and alerts cannot cap charges. |
 | T12 | Global events miss the regional rule or an operator replays unsafely | Treat routing as a deployment gate, authenticate original events and retain their IDs; a narrow Lambda role does not guarantee delivery. |
 
 ## Teardown and post-teardown verification
@@ -280,6 +294,9 @@ region and Terraform state before acting.
    Review and commit the artifacts separately. Never commit private evidence.
 2. Disable `blackbox-identity-writes` with
    `aws events disable-rule --name blackbox-identity-writes --region "$REGION" --profile "$PROFILE"`.
+   If enabled, first disable `blackbox-iam-event-relay` in `us-east-1` under
+   the same approved profile to stop cross-region forwarding. Remove the test
+   Function URL and alias by turning off their flag if they were enabled.
    Stop CloudTrail using
    `aws cloudtrail stop-logging --name blackbox-management-writes --region "$REGION" --profile "$PROFILE"`.
    Check `aws cloudtrail get-trail-status` for `IsLogging: false`; wait for
@@ -306,7 +323,9 @@ region and Terraform state before acting.
    `aws sqs get-queue-url` for both queues, and
    `aws logs describe-log-groups --log-group-name-prefix /aws/lambda/blackbox-`
    to verify the named resources are gone. Check the two Lambda roles and
-   both canaries with IAM's `get-user`/`get-role`, and check the budget using
+   both canaries with IAM's `get-user`/`get-role`. If the optional features
+   were enabled, verify the relay rule in `us-east-1`, its forwarding role and
+   the read function's `public-test` alias/URL are gone. Check the budget using
    `aws budgets describe-budget --account-id "$ACCOUNT" --budget-name blackbox-monthly-cost-watch`.
    Permission errors are not evidence of resource removal. Record anything
    remaining and check Billing for delayed usage.
@@ -324,6 +343,7 @@ export AWS_EC2_METADATA_DISABLED=true
 terraform fmt -check -recursive
 terraform -chdir=terraform init -backend=false
 terraform -chdir=terraform validate
+terraform -chdir=terraform test
 tflint --chdir=terraform --init
 tflint --chdir=terraform
 checkov -d terraform/ --framework terraform --quiet --compact
@@ -340,6 +360,10 @@ an IAM canary instead of excluded Identity Center, and no paid backup,
 replication, tracing, private networking, or secondary delivery services.
 Lambda async destination and terminal DLQs provide the requested failure
 handling; no duplicate legacy destinations or nested DLQs are provisioned.
+The default Checkov run covers the default-off configuration. Enabling the
+Function URL intentionally opts into the exposure described by `CKV_AWS_258`;
+the rule is not suppressed. Terraform feature tests use only mocked providers
+and do not contact AWS.
 
 This prototype is not a primary IAM protection control. Event delivery and
 IAM reads can be delayed or race with later policy changes, and the live

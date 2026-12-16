@@ -101,6 +101,7 @@ resource "aws_lambda_function" "read_api" {
   timeout                        = 10
   architectures                  = ["arm64"]
   reserved_concurrent_executions = var.read_api_reserved_concurrency
+  publish                        = var.enable_read_api_function_url
 
   environment {
     variables = { INCIDENTS_TABLE = aws_dynamodb_table.incidents.name }
@@ -110,4 +111,23 @@ resource "aws_lambda_function" "read_api" {
     log_group  = aws_cloudwatch_log_group.read_api.name
   }
   depends_on = [aws_iam_role_policy.read_api]
+}
+
+resource "aws_lambda_alias" "read_api_url" {
+  count            = var.enable_read_api_function_url ? 1 : 0
+  name             = "public-test"
+  function_name    = aws_lambda_function.read_api.function_name
+  function_version = aws_lambda_function.read_api.version
+}
+
+resource "aws_lambda_function_url" "read_api" {
+  count              = var.enable_read_api_function_url ? 1 : 0
+  function_name      = aws_lambda_function.read_api.function_name
+  qualifier          = aws_lambda_alias.read_api_url[0].name
+  authorization_type = "NONE"
+
+  cors {
+    allow_origins = [var.github_pages_origin]
+    allow_methods = ["GET"]
+  }
 }

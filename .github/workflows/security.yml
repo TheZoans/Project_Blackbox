@@ -26,7 +26,7 @@ jobs:
       - run: python -m pip install -r requirements-dev.txt 'checkov>=3.2,<4'
       - run: terraform fmt -check -recursive
       - working-directory: terraform
-        run: terraform init -backend=false && terraform validate
+        run: terraform init -backend=false && terraform validate && terraform test
       - working-directory: terraform
         run: tflint --init && tflint
       - run: checkov -d terraform/ --framework terraform --quiet --compact

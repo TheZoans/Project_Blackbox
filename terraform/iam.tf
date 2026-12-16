@@ -103,3 +103,34 @@ resource "aws_iam_role_policy" "read_api" {
     ]
   })
 }
+
+resource "aws_iam_role" "iam_event_relay" {
+  count = var.enable_iam_event_relay ? 1 : 0
+  name  = "blackbox-iam-event-relay"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "events.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+      Condition = {
+        ArnEquals    = { "aws:SourceArn" = aws_cloudwatch_event_rule.iam_relay[0].arn }
+        StringEquals = { "aws:SourceAccount" = local.account }
+      }
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "iam_event_relay" {
+  count = var.enable_iam_event_relay ? 1 : 0
+  name  = "forward-to-stockholm-default"
+  role  = aws_iam_role.iam_event_relay[0].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "events:PutEvents"
+      Resource = local.stockholm_default_bus_arn
+    }]
+  })
+}

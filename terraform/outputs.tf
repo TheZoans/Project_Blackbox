@@ -9,8 +9,8 @@ output "target_role_arn" {
 }
 
 output "read_api_function_url" {
-  description = "No public test URL is provisioned."
-  value       = null
+  description = "Unauthenticated read endpoint, null when disabled."
+  value       = one(aws_lambda_function_url.read_api[*].function_url)
 }
 
 output "github_pages_origin" {
