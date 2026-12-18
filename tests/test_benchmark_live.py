@@ -91,21 +91,24 @@ def test_access_key_secret_is_discarded():
     assert benchmark.EventGenerator(live).create_access_key() == ("req-1", "AKIA1")
 
 
-def test_eventbridge_permission_restored_when_measurement_fails():
+def test_failure_injection_never_changes_the_owner_managed_grant():
     live = live_stub()
-    live.events.describe_rule.return_value = {"Arn": "arn:aws:events:eu-north-1:1:rule/blackbox-identity-writes"}
-    live.iam.put_user_policy.return_value = {"ResponseMetadata": {"RequestId": "req"}}
-    generator = benchmark.EventGenerator(live, settle=lambda seconds: None)
     measurer = Mock()
-    measurer.wait_dlq.side_effect = [set(), RuntimeError("poll failed")]
+    measurer.wait_dlq.side_effect = RuntimeError("poll failed")
     with pytest.raises(RuntimeError):
-        benchmark.suite_failure_injection(live, generator, measurer, 1, 2, 5, log=lambda *_: None)
-    live.lam.remove_permission.assert_called_once_with(FunctionName="blackbox-responder",
-                                                       StatementId="AllowBlackboxEventBridge")
-    live.lam.add_permission.assert_called_once()
-    assert live.lam.add_permission.call_args.kwargs["SourceArn"].endswith("rule/blackbox-identity-writes")
+        benchmark.suite_failure_injection(live, measurer, 1, 5, log=lambda *_: None)
+    live.lam.remove_permission.assert_not_called()
+    live.lam.add_permission.assert_not_called()
     malformed = json.loads(live.lam.invoke.call_args.kwargs["Payload"])
     assert "eventID" not in malformed["detail"]
+
+
+def test_measurer_rejects_standing_denies_without_quarantine():
+    live = live_stub()
+    live.iam.get_user_policy.side_effect = no_such_entity
+    live.iam.simulate_principal_policy.return_value = {"EvaluationResults": [{"EvalDecision": "explicitDeny"}]}
+    assert not benchmark.Measurer(live, 1, sleep=lambda _: None).quarantine_denies(USER)
+    live.iam.simulate_principal_policy.assert_not_called()
 
 
 def test_duplicate_suite_requires_single_attempt():

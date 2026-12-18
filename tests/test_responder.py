@@ -51,6 +51,17 @@ def deny(**args):
                                   "EvalResourceName": args["ResourceArns"][0], "EvalDecision": "explicitDeny"}]}
 
 
+def test_boundary_deny_cannot_replace_missing_quarantine(world, monkeypatch):
+    table, iam, *_ = world
+    monkeypatch.setattr(iam, "put_user_policy", Mock())
+    simulator = Mock(side_effect=deny)
+    monkeypatch.setattr(iam, "simulate_principal_policy", simulator)
+    with pytest.raises(r.ContainmentVerificationError):
+        run(world)
+    simulator.assert_not_called()
+    assert table.get_item(Key={"incident_id": "event-1"})["Item"]["status"] == "CONTAINMENT_FAILED"
+
+
 def test_evidence_then_quarantine_and_duplicate(world, monkeypatch):
     table, iam, s3, config = world
     payload = event()

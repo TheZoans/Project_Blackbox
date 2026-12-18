@@ -17,6 +17,7 @@ import boto3
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 read_api = importlib.import_module("lambda.read_api.read_api")
+responder = importlib.import_module("lambda.responder.responder")
 STOCKHOLM = "eu-north-1"
 TABLE = "blackbox-incidents"
 STAGES = ("event_delivery_ms", "containment_exec_ms", "total_latency_ms")
@@ -135,8 +136,7 @@ USER_NAME = "blackbox-target-user"
 ROLE_NAME = "blackbox-target-role"
 RESPONDER = "blackbox-responder"
 RULE = "blackbox-identity-writes"
-EVENTS_STATEMENT = "AllowBlackboxEventBridge"
-QUARANTINE = "BlackboxQuarantineDeny"
+QUARANTINE = responder.QUARANTINE
 TEST_POLICY = "BlackboxBenchmarkTest"
 ADMIN_POLICY = "arn:aws:iam::aws:policy/AdministratorAccess"
 TERMINAL = ("VERIFIED_CONTAINED", "NO_VIOLATION", "CONTAINMENT_FAILED")
@@ -171,10 +171,7 @@ class Live:
         self.iam = session.client("iam")
         self.sqs = session.client("sqs")
         self.lam = session.client("lambda")
-        self.events = session.client("events")
         self.table = session.resource("dynamodb").Table(TABLE)
-        self.eventbridge_dlq = self.sqs.get_queue_url(
-            QueueName="blackbox-eventbridge-dlq", QueueOwnerAWSAccountId=account)["QueueUrl"]
         self.failure_dlq = self.sqs.get_queue_url(
             QueueName="blackbox-lambda-failure-dlq", QueueOwnerAWSAccountId=account)["QueueUrl"]
 
@@ -233,7 +230,7 @@ class EventGenerator:
 
 
 class Measurer:
-    """Observes DynamoDB incidents, the IAM simulator and both DLQs; never mutates IAM."""
+    """Observes DynamoDB incidents, IAM quarantine and the Lambda failure DLQ; never mutates IAM."""
 
     def __init__(self, live, timeout_s, sleep=time.sleep, monotonic=time.monotonic):
         self.live = live
@@ -265,9 +262,11 @@ class Measurer:
         return last, None
 
     def quarantine_denies(self, arn):
-        response = self.live.iam.simulate_principal_policy(PolicySourceArn=arn, ActionNames=["iam:CreateUser"])
-        results = response.get("EvaluationResults") or []
-        return bool(results) and all(item.get("EvalDecision") == "explicitDeny" for item in results)
+        try:
+            responder.verify(self.live.iam, arn, self.live.region, self.sleep)
+        except responder.ContainmentVerificationError:
+            return False
+        return True
 
     def wait_dlq(self, queue_url, tokens, timeout_s):
         found, deadline = set(), self.monotonic() + timeout_s
@@ -426,7 +425,7 @@ def suite_duplicates(live, generator, count, log=print):
     return results
 
 
-def suite_failure_injection(live, generator, measurer, malformed, delivery, timeout_s, log=print):
+def suite_failure_injection(live, measurer, malformed, timeout_s, log=print):
     results = []
     tokens = [f"blackbox-inject-{uuid.uuid4()}" for _ in range(malformed)]
     for token in tokens:
@@ -437,23 +436,6 @@ def suite_failure_injection(live, generator, measurer, malformed, delivery, time
     results += [{"case": "malformed-missing-event-id", "token": token, "dlq": "blackbox-lambda-failure-dlq",
                  "passed": token in found} for token in tokens]
 
-    rule_arn = live.events.describe_rule(Name=RULE)["Arn"]
-    request_ids = []
-    if not generator.reset():
-        raise CleanupError("Canary baseline could not be restored before delivery failure injection")
-    live.lam.remove_permission(FunctionName=RESPONDER, StatementId=EVENTS_STATEMENT)
-    try:
-        generator.settle(15)
-        for _ in range(delivery):
-            request_ids.append(generator.put_user_policy(BENIGN_DOCUMENT))
-            generator.settle(1)
-        found = measurer.wait_dlq(live.eventbridge_dlq, request_ids, timeout_s)
-    finally:
-        live.lam.add_permission(FunctionName=RESPONDER, StatementId=EVENTS_STATEMENT, Action="lambda:InvokeFunction",
-                                Principal="events.amazonaws.com", SourceArn=rule_arn)
-        log("[failure injection] EventBridge invoke permission restored.")
-    results += [{"case": "eventbridge-permission-removed", "request_id": request_id, "dlq": "blackbox-eventbridge-dlq",
-                 "passed": request_id in found} for request_id in request_ids]
     for result in results:
         log(f"[failure injection] {result['case']} -> {result['dlq']}: passed={result['passed']}")
     return results
@@ -500,7 +482,9 @@ def run_live(session, args, log=print):
             report["policy_edges"] = suite_policy_edges(live, generator, log)
             report["duplicates"] = suite_duplicates(live, generator, args.duplicates, log)
             report["failure_injection"] = suite_failure_injection(
-                live, generator, measurer, args.failures, args.failures, args.dlq_timeout, log)
+                live, measurer, args.failures, args.dlq_timeout, log)
+            report["eventbridge_failure_injection"] = "NOT RUN: responder invocation grant is owner-managed"
+            log("[failure injection] EventBridge delivery test not run; see the owner-only procedure in README.md.")
     finally:
         cleaned = generator.reset()
         report["finished_at"] = _utc()
@@ -538,7 +522,7 @@ def main(argv=None):
     parser.add_argument("--confirm", action="store_true", help="Authorize the selected live AWS action.")
     parser.add_argument("--iterations", type=int, default=100, help="Full-mode containment iterations (practice: 5).")
     parser.add_argument("--duplicates", type=int, default=10, help="Full-mode duplicate-event tests.")
-    parser.add_argument("--failures", type=int, default=5, help="Full-mode failure injections per DLQ.")
+    parser.add_argument("--failures", type=int, default=5, help="Full-mode malformed events for the Lambda failure DLQ.")
     parser.add_argument("--timeout", type=int, default=180, help="Seconds to wait for each incident.")
     parser.add_argument("--dlq-timeout", type=int, default=1200, help="Seconds to wait for DLQ arrivals.")
     parser.add_argument("--report", type=Path, help="Write the full local run report (not for publishing).")
@@ -596,7 +580,7 @@ def _main_live(parser, args):
     except CleanupError as exc:
         parser.exit(1, f"Live suite stopped: {exc}\n")
     except Exception as exc:
-        parser.exit(1, f"Live suite failed ({type(exc).__name__}); check the canaries and EventBridge permission.\n")
+        parser.exit(1, f"Live suite failed ({type(exc).__name__}); check the canaries.\n")
     if args.report:
         args.report.write_text(json.dumps(report, indent=2, default=str) + "\n", encoding="utf-8")
     passed = all_passed(report)
@@ -607,7 +591,7 @@ def _main_live(parser, args):
         print(f"Exported {count} timing samples and {exported} incidents to docs/. Review before publishing.")
     else:
         print("Cleanup incomplete; artifacts were not exported.")
-    print("All live checks passed." if passed else "Some live checks failed; see the run log or --report.")
+    print("All automated live checks passed." if passed else "Some live checks failed; see the run log or --report.")
     return 0 if passed and report["cleanup_complete"] else 1
 
 

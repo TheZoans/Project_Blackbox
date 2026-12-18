@@ -6,6 +6,12 @@
       "Effect": "Allow",
       "Action": "sts:GetCallerIdentity",
       "Resource": "*"
+    },
+    {
+      "Sid": "DenyAllExceptIdentityCheck",
+      "Effect": "Deny",
+      "NotAction": ["sts:GetCallerIdentity"],
+      "Resource": "*"
     }
   ]
 }

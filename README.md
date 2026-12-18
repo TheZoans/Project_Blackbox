@@ -121,11 +121,14 @@ credentials and the role has no baseline permissions.
    newly created key when present; an already absent key needs no action.
    Set the canary’s `BlackboxQuarantineDeny` inline deny-all policy. A lost
    fence raises `LeaseLostError` without another IAM mutation.
-6. Retry simulation for `s3:GetObject`, `secretsmanager:GetSecretValue`,
-   `iam:CreateUser` and `ec2:RunInstances` on representative ARNs. An API
-   error, incomplete result, implicit deny, or allow cannot yield
-   `VERIFIED_CONTAINED`. Persist a fenced `CONTAINMENT_FAILED` and raise
-   `ContainmentVerificationError` if explicit denies cannot be verified.
+6. Read back the named `BlackboxQuarantineDeny` inline policy and require the
+   exact deny-all document. Retry simulation for `s3:GetObject`,
+   `secretsmanager:GetSecretValue`, `iam:CreateUser` and `ec2:RunInstances`
+   on representative ARNs. The simulator uses an allow-all boundary override
+   **only for the simulation** so the standing boundary cannot supply the deny.
+   A missing or wrong quarantine policy, API error, incomplete result, implicit
+   deny, or allow cannot yield `VERIFIED_CONTAINED`. On exhaustion, persist
+   `CONTAINMENT_FAILED` and raise `ContainmentVerificationError`.
 
 If a canary must be recovered, confirm the exact account and target ARN, preserve
 the incident and evidence digest, have the operator independently remediate the
@@ -227,6 +230,32 @@ review a saved `terraform -chdir=terraform plan -out=blackbox.tfplan`. Apply
 only that reviewed plan under fresh authorization. Keep local state and plans
 private. This repository does not attempt these steps in CI.
 
+### Owner-managed EventBridge invoke permission
+
+After an authorized apply, the account owner installs the responder grant from
+their own profile, before testing delivery. The deployer cannot add or remove
+permissions on the responder, including aliases and versions. Terraform does
+not manage this grant: `lambda:Principal` can constrain the service principal,
+but is not a source restriction and `AddPermission` has no
+`lambda:SourceArn` IAM condition key.
+
+```sh
+RULE_ARN="$(terraform -chdir=terraform output -raw eventbridge_rule_arn)"
+ACCOUNT_ID="$(aws sts get-caller-identity --profile "$OWNER_PROFILE" --query Account --output text)"
+test "$RULE_ARN" = "arn:aws:events:eu-north-1:${ACCOUNT_ID}:rule/blackbox-identity-writes" &&
+  aws lambda add-permission --profile "$OWNER_PROFILE" --region eu-north-1 \
+    --function-name blackbox-responder --statement-id AllowBlackboxEventBridge \
+    --action lambda:InvokeFunction --principal events.amazonaws.com \
+    --source-arn "$RULE_ARN" --source-account "$ACCOUNT_ID"
+```
+
+Verify the responder's policy has both source conditions and no broader
+EventBridge grant before running benchmarks. If an older Terraform state
+already tracks `aws_lambda_permission.events`, have the owner migrate the
+grant and verify its scope before the next deployer apply; do not authorize a
+deployer plan that tries to remove the old statement. Reinstall the grant after
+replacing the responder function.
+
 ## DLQ inspection and replay
 
 EventBridge retries failed delivery up to three times over 15 minutes. Its DLQ
@@ -261,7 +290,7 @@ python scripts/benchmark.py --preflight-only --confirm --expected-account 111122
 python scripts/benchmark.py --mode quick --confirm --expected-account 111122223333 --profile my-profile
 # Practice run of the intensive suite with a smaller containment loop.
 python scripts/benchmark.py --mode full --iterations 5 --confirm --expected-account 111122223333 --profile my-profile
-# Full suite: 100 containments, 15 policy edges, 10 duplicates, 10 failure injections.
+# Automated full suite: 100 containments, 15 policy edges, 10 duplicates, 5 failure injections.
 python scripts/benchmark.py --mode full --confirm --expected-account 111122223333 --profile my-profile --report run.json
 # Completely local: aggregate measurements already recorded by the operator.
 python scripts/benchmark.py --metrics-from recorded-timings.json
@@ -285,12 +314,12 @@ Between every scenario `reset()` deletes canary access keys, test policies,
 the admin attachment and `BlackboxQuarantineDeny`, then waits for IAM
 propagation. `Measurer` only reads: it polls DynamoDB for the incident
 correlated by CloudTrail `requestID` (or `eventID` for synthetic events),
-runs `SimulatePrincipalPolicy` to confirm an explicit deny, and drains
+uses the responder's quarantine readback and simulation checks, and drains
 matching DLQ messages.
 
 **Quick mode** runs three violations (unapproved access key, wildcard role
 inline policy, admin managed policy on the user) expecting
-`VERIFIED_CONTAINED` plus a simulator explicit deny, and two allowed changes
+`VERIFIED_CONTAINED` plus independent quarantine verification, and two allowed changes
 (scoped user and role inline policies) expecting `NO_VIOLATION`. The packaged
 policy has no active exception, so the allowed cases exercise the no-match
 path; the exception path is covered by local tests and the playground.
@@ -301,12 +330,22 @@ invoke (MFA/no-MFA sign-ins, name/self-service/resource-based key targets,
 ambiguous and non-canary targets, errored calls, the responder as actor,
 unmonitored events and sources, a non-live admin attach), 10 duplicate tests
 (the second delivery must be `SKIPPED_DUPLICATE` with `attempt_count == 1`),
-and 10 failure injections: 5 asynchronous events without `eventID` must reach
-`blackbox-lambda-failure-dlq`, and 5 canary writes made while the
-`AllowBlackboxEventBridge` invoke permission is temporarily removed must
-reach `blackbox-eventbridge-dlq` after EventBridge exhausts its retries. The
-permission is re-added in `finally` with the original rule ARN; delivery
-failures can take up to 15 minutes, hence `--dlq-timeout` (default 1200 s).
+and 5 asynchronous events without `eventID` must reach
+`blackbox-lambda-failure-dlq` (`--failures` controls their count).
+`--dlq-timeout` defaults to 1200 s. The separate five-case EventBridge
+delivery-loss check is marked **not run** in full-mode output because the
+deployer cannot remove or restore the owner-managed permission.
+
+For that check, the owner schedules an authorized maintenance window when
+no other benchmark or canary activity is running. Prepare the exact
+restoration command above before removing only `AllowBlackboxEventBridge`
+from `blackbox-responder`. With invocation blocked, send five benign canary
+policy writes, correlate their request IDs in `blackbox-eventbridge-dlq`, and
+record the results privately. Delivery failures can take up to 15 minutes.
+Whether the check passes, fails, or is interrupted, the owner must restore
+the source-scoped grant with the command above, verify both source conditions,
+and rerun quick-mode delivery verification. Do not resume other canary activity
+until restoration is verified.
 
 **Cleanup and artifacts.** A final `reset()` always runs in `finally`; any
 canary cleanup it could not complete is printed and recorded, and in that case
@@ -334,9 +373,16 @@ Before the first `terraform apply`, the account owner creates three customer-man
 
 The boundary files use `${aws:PrincipalAccount}` so they can be pasted unchanged. Terraform reads all three and stops at plan time if any one differs from the reviewed file.
 
-The two canary boundaries cap what `blackbox-target-role` and `blackbox-target-user` can do to `sts:GetCallerIdentity`, so the benchmark's access key and AdministratorAccess attachment never become a usable admin credential, even if containment fails or cleanup is skipped. It does not change what the benchmark writes to the role, what the responder detects, or how the quarantine deny is simulated (an explicit deny in an identity policy still evaluates as `explicitDeny`).
+Both canary boundaries explicitly deny actions other than
+`sts:GetCallerIdentity`. An implicit boundary deny could be bypassed by
+same-account resource policies granting directly to the user ARN or an assumed
+role session ARN; an explicit deny takes precedence. A grant to the role ARN
+itself remains subject to the boundary even under the old allow-only policy.
+Offline tests model these cases for S3 and SQS and verify that attaching
+`AdministratorAccess` does not grant the canary user administrative
+permissions. They do not validate real AWS policy evaluation.
 
-`policies/deployer/` holds the deployment role's trust policy, inline permissions policy and the opt-in policy for the Function URL and us-east-1 relay (replace `ACCOUNT_ID` and `PERMISSION_SET_NAME`). Every Blackbox role write requires the matching boundary. Boundary removal, boundary policy edits, trust-policy rewrites and assuming Blackbox roles are explicitly denied. A trust-policy change therefore needs `terraform apply -replace=<role>` run by the account owner. `tests/test_iam_boundaries.py` checks these rules offline.
+`policies/deployer/` holds the deployment role's trust policy, inline permissions policy and the opt-in policy for the Function URL and us-east-1 relay (replace `ACCOUNT_ID` and `PERMISSION_SET_NAME`). If needed, attach the opt-in policy as a separate customer-managed policy; the two documents together exceed the role's aggregate inline policy limit. Every Blackbox role write requires the matching boundary. Boundary removal, boundary policy edits, trust-policy rewrites and assuming Blackbox roles are explicitly denied. A trust-policy change therefore needs `terraform apply -replace=<role>` run by the account owner. `tests/test_iam_boundaries.py` checks these rules offline.
 
 ## Threat model
 

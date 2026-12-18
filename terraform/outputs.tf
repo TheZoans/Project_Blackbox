@@ -28,6 +28,11 @@ output "eventbridge_dlq_url" {
   value       = aws_sqs_queue.eventbridge.url
 }
 
+output "eventbridge_rule_arn" {
+  description = "Exact Stockholm rule ARN for the owner-managed responder invocation grant."
+  value       = aws_cloudwatch_event_rule.containment.arn
+}
+
 output "lambda_failure_dlq_url" {
   description = "Queue for failed Lambda runs."
   value       = aws_sqs_queue.lambda.url

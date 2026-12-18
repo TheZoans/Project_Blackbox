@@ -58,14 +58,26 @@ def _condition(block, context):
     return True
 
 
-def decide(policy, action, resource, context=None, account=ACCOUNT):
+def _matches(statement, key, value, *, insensitive=False):
+    inverse = f"Not{key}" in statement
+    patterns = _list(statement[f"Not{key}" if inverse else key])
+    if insensitive:
+        value, patterns = value.lower(), [pattern.lower() for pattern in patterns]
+    return any(fnmatch.fnmatchcase(value, pattern) for pattern in patterns) != inverse
+
+
+def decide(policy, action, resource, context=None, account=ACCOUNT, principal=None):
     context = {"aws:RequestedRegion": REGION, **(context or {})}
     decision = "implicitDeny"
     for statement in json.loads(_render(json.dumps(policy), account))["Statement"]:
-        if not any(fnmatch.fnmatchcase(action.lower(), a.lower()) for a in _list(statement["Action"])):
+        if not _matches(statement, "Action", action, insensitive=True):
             continue
-        if not any(fnmatch.fnmatchcase(resource, r) for r in _list(statement.get("Resource", "*"))):
+        if ("Resource" in statement or "NotResource" in statement) and not _matches(statement, "Resource", resource):
             continue
+        if principal is not None:
+            grants = statement.get("Principal")
+            if grants != "*" and principal not in _list(grants.get("AWS") if isinstance(grants, dict) else grants):
+                continue
         if not _condition(statement.get("Condition"), context):
             continue
         if statement["Effect"] == "Deny":
@@ -74,12 +86,19 @@ def decide(policy, action, resource, context=None, account=ACCOUNT):
     return decision
 
 
-def effective(identity_documents, boundary, action, resource="*"):
-    """Identity policies intersected with a permissions boundary; any explicit deny wins."""
+def effective(identity_documents, boundary, action, resource="*", *, principal=None, session=None, resource_policies=()):
+    """Model same-account direct AWS principals and boundary effects, not full IAM."""
     decisions = [decide(doc, action, resource) for doc in identity_documents]
-    if "explicitDeny" in decisions or decide(boundary, action, resource) == "explicitDeny":
+    boundary_decision = decide(boundary, action, resource)
+    principal_decisions = [decide(doc, action, resource, principal=principal) for doc in resource_policies if principal]
+    session_decisions = [decide(doc, action, resource, principal=session) for doc in resource_policies if session]
+    if "explicitDeny" in [boundary_decision, *decisions, *principal_decisions, *session_decisions]:
         return "explicitDeny"
-    return "allowed" if "allowed" in decisions and decide(boundary, action, resource) == "allowed" else "implicitDeny"
+    if ("allowed" in session_decisions or
+            ("allowed" in principal_decisions and (":user/" in (principal or "") or boundary_decision == "allowed")) or
+            ("allowed" in decisions and boundary_decision == "allowed")):
+        return "allowed"
+    return "implicitDeny"
 
 
 def allowed(policy, action, resource, context=None):
@@ -191,9 +210,7 @@ def test_lambda_boundary_cannot_reach_beyond_blackbox():
 
 
 def test_canary_boundary_keeps_benchmark_semantics():
-    # Boundaries cap what the canary role can do, not what others may write to it or how
-    # an identity-policy explicit deny evaluates, so quarantine still verifies as explicitDeny.
-    assert decide(CANARY_BOUNDARY, "s3:GetObject", "*") == "implicitDeny"
+    assert decide(CANARY_BOUNDARY, "s3:GetObject", "*") == "explicitDeny"
     assert allowed(DEPLOYER, "iam:PutRolePolicy", ROLE, {"iam:PermissionsBoundary": CANARY_B})
     assert allowed(DEPLOYER, "iam:DeleteRolePolicy", ROLE, {"iam:PermissionsBoundary": CANARY_B})
 
@@ -225,10 +242,15 @@ def test_deployer_requires_and_protects_boundaries():
     assert not any(a == "iam:AttachRolePolicy" for s in DEPLOYER["Statement"] for a in _list(s["Action"]))
 
 
-def test_add_permission_is_principal_scoped():
-    assert allowed(DEPLOYER, "lambda:AddPermission", FUNCTION + "responder", {"lambda:Principal": "events.amazonaws.com"})
-    for principal in ("*", "s3.amazonaws.com", arn(ACCOUNT, "root")):
-        assert not allowed(DEPLOYER, "lambda:AddPermission", FUNCTION + "responder", {"lambda:Principal": principal})
+def test_responder_invoke_grant_is_owner_managed():
+    for function in ("responder", "responder:alias"):
+        for action in ("lambda:AddPermission", "lambda:RemovePermission"):
+            assert decide(DEPLOYER, action, FUNCTION + function, {"lambda:Principal": "events.amazonaws.com"}) == "explicitDeny"
+    eventbridge = (ROOT / "terraform/eventbridge.tf").read_text()
+    assert 'resource "aws_lambda_permission"' not in eventbridge
+
+
+def test_optional_function_url_permission_requires_public_url_context():
     assert not allowed(DEPLOYER, "lambda:AddPermission", FUNCTION + "read-api", {"lambda:Principal": "events.amazonaws.com"})
     url = {"lambda:Principal": "*", "lambda:FunctionUrlAuthType": "NONE"}
     assert allowed(OPTIONAL, "lambda:AddPermission", FUNCTION + "read-api:public-test", url)
@@ -247,14 +269,14 @@ BENCHMARK_CALLS = [
     ("iam:GetUser", USER), ("iam:GetRole", ROLE), ("iam:GetRole", RESPONDER_ROLE), ("iam:GetRolePolicy", RESPONDER_ROLE),
     ("iam:ListAccessKeys", USER), ("iam:CreateAccessKey", USER), ("iam:DeleteAccessKey", USER),
     ("iam:SimulatePrincipalPolicy", USER),
+    ("iam:GetUserPolicy", USER), ("iam:GetRolePolicy", ROLE),
     ("iam:SimulatePrincipalPolicy", ROLE), ("lambda:GetFunctionConfiguration", FUNCTION + "responder"),
     ("lambda:GetFunctionConcurrency", FUNCTION + "read-api"), ("lambda:GetFunctionEventInvokeConfig", FUNCTION + "responder"),
-    ("lambda:InvokeFunction", FUNCTION + "responder"), ("lambda:RemovePermission", FUNCTION + "responder"),
+    ("lambda:InvokeFunction", FUNCTION + "responder"),
     ("sqs:GetQueueUrl", f"arn:aws:sqs:{REGION}:{ACCOUNT}:blackbox-eventbridge-dlq"),
     ("sqs:GetQueueAttributes", f"arn:aws:sqs:{REGION}:{ACCOUNT}:blackbox-lambda-failure-dlq"),
     ("sqs:ReceiveMessage", f"arn:aws:sqs:{REGION}:{ACCOUNT}:blackbox-lambda-failure-dlq"),
     ("sqs:DeleteMessage", f"arn:aws:sqs:{REGION}:{ACCOUNT}:blackbox-eventbridge-dlq"),
-    ("events:DescribeRule", f"arn:aws:events:{REGION}:{ACCOUNT}:rule/blackbox-identity-writes"),
     ("dynamodb:GetItem", TABLE), ("dynamodb:Scan", TABLE),
 ]
 
@@ -283,11 +305,11 @@ def test_benchmark_source_uses_only_reviewed_operations():
     source = (ROOT / "scripts/benchmark.py").read_text()
     used = set(re.findall(r"\.(?:iam|lam|functions|sqs|events|table)\.([a-z_]+)\(", source))
     used |= set(re.findall(r"\b(?:iam|functions|sqs)\.([a-z_]+)\(", source))
-    reviewed = {"get_user", "get_role", "get_role_policy", "list_access_keys", "create_access_key", "delete_access_key",
+    reviewed = {"get_user", "get_role", "get_user_policy", "get_role_policy", "list_access_keys", "create_access_key", "delete_access_key",
                 "put_user_policy", "delete_user_policy", "put_role_policy", "delete_role_policy", "attach_user_policy",
                 "detach_user_policy", "simulate_principal_policy", "get_function_configuration", "get_function_concurrency",
-                "get_function_event_invoke_config", "invoke", "add_permission", "remove_permission", "get_queue_url",
-                "get_queue_attributes", "receive_message", "delete_message", "describe_rule", "get_item", "scan",
+                "get_function_event_invoke_config", "invoke", "get_queue_url",
+                "get_queue_attributes", "receive_message", "delete_message", "get_item", "scan",
                 "get_caller_identity", "client", "resource", "Table"}
     assert used <= reviewed, used - reviewed
 
@@ -326,8 +348,28 @@ def test_deployer_requires_and_protects_canary_user_boundary():
                                     "iam:CreateAccessKey", "iam:AttachUserPolicy", "sts:AssumeRole", "organizations:LeaveOrganization"])
 def test_administrator_access_grants_canary_user_nothing(action):
     assert decide(ADMIN_DOCUMENT, action, "*") == "allowed"
-    assert effective([ADMIN_DOCUMENT], USER_BOUNDARY, action) == "implicitDeny"
+    assert effective([ADMIN_DOCUMENT], USER_BOUNDARY, action) == "explicitDeny"
     assert effective([ADMIN_DOCUMENT], USER_BOUNDARY, "sts:GetCallerIdentity") == "allowed"
+
+
+ROLE_SESSION = f"arn:aws:sts::{ACCOUNT}:assumed-role/blackbox-target-role/test-session"
+
+
+@pytest.mark.parametrize("principal,session,grantee,boundary,before", [
+    (USER, None, USER, USER_BOUNDARY, "allowed"),
+    (ROLE, ROLE_SESSION, ROLE, CANARY_BOUNDARY, "implicitDeny"),
+    (ROLE, ROLE_SESSION, ROLE_SESSION, CANARY_BOUNDARY, "allowed"),
+])
+@pytest.mark.parametrize("action,resource", [
+    ("s3:GetObject", f"arn:aws:s3:::{BUCKET}/forensics/test.json"),
+    ("sqs:ReceiveMessage", f"arn:aws:sqs:{REGION}:{ACCOUNT}:blackbox-eventbridge-dlq"),
+])
+def test_resource_policy_cannot_bypass_explicit_canary_boundary(principal, session, grantee, boundary, before, action, resource):
+    grant = {"Statement": [{"Effect": "Allow", "Principal": {"AWS": grantee}, "Action": action, "Resource": resource}]}
+    previous = {"Statement": [statement for statement in boundary["Statement"] if statement["Effect"] == "Allow"]}
+    kwargs = {"principal": principal, "session": session, "resource_policies": [grant]}
+    assert effective([], previous, action, resource, **kwargs) == before
+    assert effective([], boundary, action, resource, **kwargs) == "explicitDeny"
 
 
 def test_admin_attach_is_still_detected_and_contained_under_boundary(recorded):
@@ -335,16 +377,20 @@ def test_admin_attach_is_still_detected_and_contained_under_boundary(recorded):
     table, iam, *_ = world
     iam.attach_user_policy(UserName="blackbox-target-user", PolicyArn=ADMIN)
 
-    def simulate(PolicySourceArn, ActionNames, ResourceArns=("*",), **_):
+    def simulate(PolicySourceArn, ActionNames, ResourceArns=("*",), PermissionsBoundaryPolicyInputList=None):
         name = PolicySourceArn.rsplit("/", 1)[-1]
         documents = [ADMIN_DOCUMENT] + [iam.get_user_policy(UserName=name, PolicyName=p)["PolicyDocument"]
                                         for p in iam.list_user_policies(UserName=name)["PolicyNames"]]
+        boundary = json.loads(PermissionsBoundaryPolicyInputList[0]) if PermissionsBoundaryPolicyInputList else USER_BOUNDARY
         return {"EvaluationResults": [{"EvalActionName": a, "EvalResourceName": ResourceArns[0],
-                                       "EvalDecision": effective(documents, USER_BOUNDARY, a, ResourceArns[0])}
+                                       "EvalDecision": effective(documents, boundary, a, ResourceArns[0])}
                                       for a in ActionNames]}
 
     before = simulate(USER, ["s3:GetObject", "iam:CreateUser"])["EvaluationResults"]
-    assert {r["EvalDecision"] for r in before} == {"implicitDeny"}
+    assert {r["EvalDecision"] for r in before} == {"explicitDeny"}
+    unquarantined = simulate(USER, ["s3:GetObject", "iam:CreateUser"],
+                             PermissionsBoundaryPolicyInputList=[tr.r.SIMULATION_BOUNDARY])["EvaluationResults"]
+    assert {r["EvalDecision"] for r in unquarantined} == {"allowed"}
     simulator.side_effect = simulate
     calls.clear()
     payload = tr.event("event-admin")

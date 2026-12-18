@@ -28,6 +28,7 @@ class ContainmentVerificationError(RuntimeError):
 LEASE_SECONDS = 90
 QUARANTINE = "BlackboxQuarantineDeny"
 QUARANTINE_DOCUMENT = '{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"*","Resource":"*"}]}'
+SIMULATION_BOUNDARY = '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}'
 IAM_EVENTS = {
     "CreateAccessKey": ("user", "userName"),
     "DeleteAccessKey": ("user", "userName"),
@@ -229,9 +230,22 @@ def verify(iam, arn, region, pause):
     for delay in (0, 1, 2, 4):
         if delay:
             pause(delay)
+        name = arn.rsplit("/", 1)[-1]
+        try:
+            policy = (iam.get_user_policy(UserName=name, PolicyName=QUARANTINE) if ":user/" in arn else
+                      iam.get_role_policy(RoleName=name, PolicyName=QUARANTINE))["PolicyDocument"]
+            if isinstance(policy, str):
+                policy = json.loads(unquote(policy), object_pairs_hook=_unique_pairs)
+        except (ClientError, ValueError, KeyError):
+            continue
+        if policy != json.loads(QUARANTINE_DOCUMENT):
+            continue
         for action, resource in checks.items():
             try:
-                response = iam.simulate_principal_policy(PolicySourceArn=arn, ActionNames=[action], ResourceArns=[resource])
+                response = iam.simulate_principal_policy(
+                    PolicySourceArn=arn, ActionNames=[action], ResourceArns=[resource],
+                    PermissionsBoundaryPolicyInputList=[SIMULATION_BOUNDARY],
+                )
             except ClientError:
                 break
             results = response.get("EvaluationResults") or []
@@ -242,7 +256,7 @@ def verify(iam, arn, region, pause):
                 break
         else:
             return
-    raise ContainmentVerificationError("IAM simulator did not verify all required explicit denies")
+    raise ContainmentVerificationError("Could not verify the attached quarantine policy and all required explicit denies")
 
 
 def respond(event, *, table, iam, s3, config, clock=_now, policy_loader=load_policy,

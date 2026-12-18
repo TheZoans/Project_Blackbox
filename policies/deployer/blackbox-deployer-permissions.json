@@ -136,15 +136,13 @@
       ]
     },
     {
-      "Sid": "ResponderInvokeGrantForEventBridgeOnly",
-      "Effect": "Allow",
-      "Action": "lambda:AddPermission",
-      "Resource": "arn:aws:lambda:eu-north-1:ACCOUNT_ID:function:blackbox-responder",
-      "Condition": {
-        "StringEquals": {
-          "lambda:Principal": "events.amazonaws.com"
-        }
-      }
+      "Sid": "ResponderInvokeGrantOwnerManaged",
+      "Effect": "Deny",
+      "Action": ["lambda:AddPermission", "lambda:RemovePermission"],
+      "Resource": [
+        "arn:aws:lambda:eu-north-1:ACCOUNT_ID:function:blackbox-responder",
+        "arn:aws:lambda:eu-north-1:ACCOUNT_ID:function:blackbox-responder:*"
+      ]
     },
     {
       "Sid": "Logs",

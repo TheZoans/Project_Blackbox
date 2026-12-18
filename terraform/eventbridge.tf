@@ -49,15 +49,7 @@ resource "aws_cloudwatch_event_target" "responder" {
   dead_letter_config {
     arn = aws_sqs_queue.eventbridge.arn
   }
-  depends_on = [aws_lambda_permission.events, aws_sqs_queue_policy.eventbridge]
-}
-
-resource "aws_lambda_permission" "events" {
-  statement_id  = "AllowBlackboxEventBridge"
-  action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.responder.function_name
-  principal     = "events.amazonaws.com"
-  source_arn    = aws_cloudwatch_event_rule.containment.arn
+  depends_on = [aws_sqs_queue_policy.eventbridge]
 }
 
 resource "aws_cloudwatch_event_rule" "iam_relay" {
