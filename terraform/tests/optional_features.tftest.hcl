@@ -13,6 +13,143 @@ mock_provider "aws" {
 
 mock_provider "archive" {}
 
+override_data {
+  target          = data.aws_iam_policy.lambda_boundary
+  override_during = plan
+  values = {
+    arn    = "arn:aws:iam::123456789012:policy/blackbox-lambda-execution-boundary"
+    policy = <<-JSON
+      {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "ResponderReadsAndQuarantinesCanaryUser",
+            "Effect": "Allow",
+            "Action": [
+              "iam:GetUser",
+              "iam:ListAttachedUserPolicies",
+              "iam:ListUserPolicies",
+              "iam:GetUserPolicy",
+              "iam:ListAccessKeys",
+              "iam:ListMFADevices",
+              "iam:UpdateAccessKey",
+              "iam:PutUserPolicy",
+              "iam:SimulatePrincipalPolicy"
+            ],
+            "Resource": "arn:aws:iam::$${aws:PrincipalAccount}:user/blackbox-target-user"
+          },
+          {
+            "Sid": "ResponderReadsAndQuarantinesCanaryRole",
+            "Effect": "Allow",
+            "Action": [
+              "iam:GetRole",
+              "iam:ListAttachedRolePolicies",
+              "iam:ListRolePolicies",
+              "iam:GetRolePolicy",
+              "iam:PutRolePolicy",
+              "iam:SimulatePrincipalPolicy"
+            ],
+            "Resource": "arn:aws:iam::$${aws:PrincipalAccount}:role/blackbox-target-role"
+          },
+          {
+            "Sid": "IncidentLedger",
+            "Effect": "Allow",
+            "Action": ["dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:GetItem"],
+            "Resource": "arn:aws:dynamodb:eu-north-1:$${aws:PrincipalAccount}:table/blackbox-incidents"
+          },
+          {
+            "Sid": "IncidentIndexRead",
+            "Effect": "Allow",
+            "Action": "dynamodb:Query",
+            "Resource": "arn:aws:dynamodb:eu-north-1:$${aws:PrincipalAccount}:table/blackbox-incidents/index/GSI_Chronological"
+          },
+          {
+            "Sid": "ForensicEvidence",
+            "Effect": "Allow",
+            "Action": ["s3:PutObject", "s3:GetObject"],
+            "Resource": "arn:aws:s3:::blackbox-records-$${aws:PrincipalAccount}-eu-north-1/forensics/*"
+          },
+          {
+            "Sid": "AsyncFailureDestination",
+            "Effect": "Allow",
+            "Action": "sqs:SendMessage",
+            "Resource": "arn:aws:sqs:eu-north-1:$${aws:PrincipalAccount}:blackbox-lambda-failure-dlq"
+          },
+          {
+            "Sid": "FunctionLogs",
+            "Effect": "Allow",
+            "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+            "Resource": [
+              "arn:aws:logs:eu-north-1:$${aws:PrincipalAccount}:log-group:/aws/lambda/blackbox-responder:log-stream:*",
+              "arn:aws:logs:eu-north-1:$${aws:PrincipalAccount}:log-group:/aws/lambda/blackbox-read-api:log-stream:*"
+            ]
+          },
+          {
+            "Sid": "OptionalIamEventRelay",
+            "Effect": "Allow",
+            "Action": "events:PutEvents",
+            "Resource": "arn:aws:events:eu-north-1:$${aws:PrincipalAccount}:event-bus/default"
+          }
+        ]
+      }
+    JSON
+  }
+}
+
+override_data {
+  target          = data.aws_iam_policy.canary_boundary
+  override_during = plan
+  values = {
+    arn    = "arn:aws:iam::123456789012:policy/blackbox-canary-boundary"
+    policy = <<-JSON
+      {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "CanaryCeilingIdentityCheckOnly",
+            "Effect": "Allow",
+            "Action": "sts:GetCallerIdentity",
+            "Resource": "*"
+          },
+          {
+            "Sid": "DenyAllExceptIdentityCheck",
+            "Effect": "Deny",
+            "NotAction": ["sts:GetCallerIdentity"],
+            "Resource": "*"
+          }
+        ]
+      }
+    JSON
+  }
+}
+
+override_data {
+  target          = data.aws_iam_policy.canary_user_boundary
+  override_during = plan
+  values = {
+    arn    = "arn:aws:iam::123456789012:policy/blackbox-canary-user-boundary"
+    policy = <<-JSON
+      {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "CanaryUserCeilingIdentityCheckOnly",
+            "Effect": "Allow",
+            "Action": "sts:GetCallerIdentity",
+            "Resource": "*"
+          },
+          {
+            "Sid": "DenyAllExceptIdentityCheck",
+            "Effect": "Deny",
+            "NotAction": ["sts:GetCallerIdentity"],
+            "Resource": "*"
+          }
+        ]
+      }
+    JSON
+  }
+}
+
 override_resource {
   target          = aws_iam_user.target
   override_during = plan
