@@ -1,4 +1,4 @@
-# Project Blackbox v1
+# Project Blackbox 
 
 **Policy-driven AWS identity breach containment and forensic capture.** A small,
 single-account portfolio prototype that separates the actor who made an IAM
