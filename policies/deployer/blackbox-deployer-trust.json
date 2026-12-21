@@ -2,18 +2,15 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "OnlyZohaibIdentityCenterSession",
+      "Sid": "OnlyAccountFullAccessRoleSession",
       "Effect": "Allow",
       "Principal": {
         "AWS": "arn:aws:iam::ACCOUNT_ID:root"
       },
       "Action": "sts:AssumeRole",
       "Condition": {
-        "ArnLike": {
-          "aws:PrincipalArn": [
-            "arn:aws:iam::ACCOUNT_ID:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_PERMISSION_SET_NAME_*",
-            "arn:aws:iam::ACCOUNT_ID:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_PERMISSION_SET_NAME_*"
-          ]
+        "ArnEquals": {
+          "aws:PrincipalArn": "arn:aws:iam::ACCOUNT_ID:role/managed/AccountFullAccessRole"
         },
         "StringLike": {
           "sts:RoleSessionName": "blackbox-*"

@@ -315,17 +315,21 @@ def test_benchmark_source_uses_only_reviewed_operations():
 
 
 @pytest.mark.parametrize("principal,ok", [
-    (arn(ACCOUNT, "role/aws-reserved/sso.amazonaws.com/eu-north-1/AWSReservedSSO_BlackboxDeploy_0123abcd"), True),
-    (arn(ACCOUNT, "role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_BlackboxDeploy_0123abcd"), True),
-    (arn(ACCOUNT, "role/aws-reserved/sso.amazonaws.com/eu-north-1/AWSReservedSSO_Other_0123abcd"), False),
-    (arn(ACCOUNT, "role/AWSReservedSSO_BlackboxDeploy_0123abcd"), False),
-    (arn("999999999999", "role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_BlackboxDeploy_0123abcd"), False),
+    (arn(ACCOUNT, "role/managed/AccountFullAccessRole"), True),
+    (arn(ACCOUNT, "role/AccountFullAccessRole"), False),
+    (arn(ACCOUNT, "role/managed/AccountFullAccessRole2"), False),
+    (arn(ACCOUNT, "role/managed/OtherRole"), False),
+    (arn(ACCOUNT, "role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_Admin_0123abcd"), False),
+    (arn(ACCOUNT, "user/managed/AccountFullAccessRole"), False),
+    (arn(ACCOUNT, "root"), False),
+    (arn("999999999999", "role/managed/AccountFullAccessRole"), False),
 ])
-def test_trust_policy_matches_both_identity_center_arn_forms(principal, ok):
-    trust = json.loads(json.dumps(TRUST).replace("PERMISSION_SET_NAME", "BlackboxDeploy"))
+def test_trust_policy_allows_only_account_full_access_role(principal, ok):
+    trust = json.loads(json.dumps(TRUST).replace("ACCOUNT_ID", ACCOUNT))
     context = {"aws:PrincipalArn": principal, "sts:RoleSessionName": "blackbox-deploy-1"}
     assert allowed(trust, "sts:AssumeRole", "*", context) is ok
     assert not allowed(trust, "sts:AssumeRole", "*", {**context, "sts:RoleSessionName": "other"})
+    assert not allowed(trust, "sts:AssumeRole", "*", {"sts:RoleSessionName": "blackbox-deploy-1"})
 
 
 def test_policy_sizes_fit_iam_limits():

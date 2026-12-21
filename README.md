@@ -382,7 +382,7 @@ Offline tests model these cases for S3 and SQS and verify that attaching
 `AdministratorAccess` does not grant the canary user administrative
 permissions. They do not validate real AWS policy evaluation.
 
-`policies/deployer/` holds the deployment role's trust policy, inline permissions policy and the opt-in policy for the Function URL and us-east-1 relay (replace `ACCOUNT_ID` and `PERMISSION_SET_NAME`). If needed, attach the opt-in policy as a separate customer-managed policy; the two documents together exceed the role's aggregate inline policy limit. Every Blackbox role write requires the matching boundary. Boundary removal, boundary policy edits, trust-policy rewrites and assuming Blackbox roles are explicitly denied. A trust-policy change therefore needs `terraform apply -replace=<role>` run by the account owner. `tests/test_iam_boundaries.py` checks these rules offline.
+`policies/deployer/` holds the deployment role's trust policy, inline permissions policy and the opt-in policy for the Function URL and us-east-1 relay (replace `ACCOUNT_ID`; the trust policy admits only sessions of `role/managed/AccountFullAccessRole` named `blackbox-*`). If needed, attach the opt-in policy as a separate customer-managed policy; the two documents together exceed the role's aggregate inline policy limit. Every Blackbox role write requires the matching boundary. Boundary removal, boundary policy edits, trust-policy rewrites and assuming Blackbox roles are explicitly denied. A trust-policy change therefore needs `terraform apply -replace=<role>` run by the account owner. `tests/test_iam_boundaries.py` checks these rules offline.
 
 ## Threat model
 
